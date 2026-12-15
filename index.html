@@ -1,0 +1,1423 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Attention 硬件协同设计计算器 - 面向 23 款 GPU/NPU 与 11 种注意力范式 (MHA / GQA / MQA / SWA / MLA / DSA / MSA / MSA2 MFlashKV / V4 CSA / V4 HCA / CSA2) 的前向, 反向训练, 稀疏索引器, SSD 卸载与多芯片 Roofline 协同分析工具">
+  <title>Attention 硬件协同设计计算器 / GPU Co-Design Lab</title>
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Sticky Top Header -->
+  <header class="app-header">
+    <div class="header-row header-row-primary">
+      <div class="brand-cluster">
+        <button type="button" id="btn-sidebar-toggle" class="icon-btn mobile-only" aria-label="展开或收起参数面板" aria-expanded="false" aria-controls="sidebar">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+            <rect x="9" y="9" width="6" height="6" rx="1"></rect>
+            <line x1="9" y1="2" x2="9" y2="6"></line>
+            <line x1="15" y1="2" x2="15" y2="6"></line>
+            <line x1="9" y1="18" x2="9" y2="22"></line>
+            <line x1="15" y1="18" x2="15" y2="22"></line>
+            <line x1="2" y1="9" x2="6" y2="9"></line>
+            <line x1="2" y1="15" x2="6" y2="15"></line>
+            <line x1="18" y1="9" x2="22" y2="9"></line>
+            <line x1="18" y1="15" x2="22" y2="15"></line>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 class="app-title">Attention 硬件协同设计计算器</h1>
+          <span class="app-subtitle">GPU Co-Design Lab</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="hw-selector-group">
+          <label for="hw-select" class="sr-only">目标 GPU / NPU 硬件</label>
+          <select id="hw-select" class="select-control select-hw" title="选择目标 GPU / NPU 硬件平台">
+            <option value="h800_sxm">NVIDIA H800 SXM</option>
+          </select>
+          <button type="button" id="btn-custom-hw" class="btn btn-secondary btn-sm" title="展开并自定义硬件参数">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span>自定义硬件</span>
+          </button>
+        </div>
+
+        <div class="toolbar-divider" aria-hidden="true"></div>
+
+        <div class="action-btn-group">
+          <button type="button" id="btn-snapshot" class="btn btn-primary-soft btn-sm" title="将当前配置保存为基准 A 用于 A/B 对比">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="8" height="18" rx="1"></rect>
+              <rect x="13" y="3" width="8" height="18" rx="1"></rect>
+            </svg>
+            <span>保存为基准 A/B 对比</span>
+            <span id="snapshot-badge" class="pill-count hidden">A</span>
+          </button>
+
+          <button type="button" id="btn-export-json" class="btn btn-ghost btn-sm" title="导出当前配置与硬件参数为 JSON 文件">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span>导出配置 JSON</span>
+          </button>
+
+          <button type="button" id="btn-import-json" class="btn btn-ghost btn-sm" title="从本地 JSON 文件导入配置">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+            <span>导入 JSON</span>
+          </button>
+          <input type="file" id="inp-import-file" accept=".json,application/json" hidden>
+
+          <button type="button" id="btn-share-url" class="btn btn-ghost btn-sm" title="将当前参数编码到 URL 并复制分享链接">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="18" cy="5" r="3"></circle>
+              <circle cx="6" cy="12" r="3"></circle>
+              <circle cx="18" cy="19" r="3"></circle>
+              <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+              <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+            </svg>
+            <span>分享链接</span>
+          </button>
+
+          <button type="button" id="btn-theme" class="icon-btn" title="切换浅色 / 深色主题" aria-label="切换浅色或深色主题">
+            <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Quick Architecture Preset Strip -->
+    <div class="header-row header-row-presets">
+      <span class="preset-strip-label">架构预设</span>
+      <div id="preset-pills" class="preset-pills" role="group" aria-label="快速切换注意力架构预设"></div>
+    </div>
+  </header>
+
+  <!-- Mobile Sidebar Backdrop -->
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+  <!-- 2-Column Responsive Workspace -->
+  <div class="app-shell">
+    <!-- Left Parameter Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="模型与硬件参数配置">
+      <div class="sidebar-header">
+        <div class="sidebar-summary" id="sidebar-meta-summary">
+          <span class="meta-chip" id="meta-chip-g">G = 128</span>
+          <span class="meta-chip" id="meta-chip-t">T_act = 2048</span>
+          <span class="meta-chip" id="meta-chip-prec">FP8</span>
+          <span class="meta-chip meta-chip-ssd hidden" id="meta-chip-ssd" role="button" tabindex="0" title="点击定位至 MFlashKV SSD 卸载配置">MFlashKV</span>
+          <span class="meta-chip meta-chip-swa hidden" id="meta-chip-swa" title="当前启用的滑窗注意力窗口">SWA W=4K</span>
+          <span class="meta-chip meta-chip-par hidden" id="meta-chip-par">TP1xCP1</span>
+        </div>
+        <button type="button" id="btn-reset" class="btn btn-ghost btn-xs" title="恢复当前预设默认值">重置</button>
+      </div>
+
+      <form id="param-form" class="sidebar-form" autocomplete="off">
+        <!-- Group 1: Model & Attention Dimensions -->
+        <details id="group-arch" class="param-group" open>
+          <summary class="param-group-summary">
+            <span class="group-index">01</span>
+            <span class="group-title">模型与注意力维度</span>
+            <span class="group-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="param-group-body">
+            <div class="field-row">
+              <label for="inp-mode" class="field-label">注意力架构模式</label>
+              <select id="inp-mode" class="select-control">
+                <optgroup label="稠密与滑窗基线 (Dense / SWA)">
+                  <option value="MHA">MHA (标准多头)</option>
+                  <option value="GQA">GQA (分组查询)</option>
+                  <option value="MQA">MQA (单 KV 头)</option>
+                  <option value="SWA">SWA (滑动窗口 / 混合层)</option>
+                </optgroup>
+                <optgroup label="低秩潜变量与 Token 稀疏 (Latent / DSA)">
+                  <option value="MLA">MLA (低秩潜变量)</option>
+                  <option value="DSA">DSA (V3.2 Token 稀疏 MLA)</option>
+                </optgroup>
+                <optgroup label="原生块稀疏与 MFlashKV (Block-Sparse)">
+                  <option value="MSA_v1">MSA_v1 (块稀疏 GQA)</option>
+                  <option value="MSA2" selected>MSA2 (Shared-KV MQA + MFlashKV)</option>
+                </optgroup>
+                <optgroup label="DeepSeek-V4 压缩与跨层复用 (V4 / CSA2)">
+                  <option value="CSA">CSA (V4 上下文稀疏 MLA)</option>
+                  <option value="HCA">HCA (V4 分层压缩注意力)</option>
+                  <option value="CSA2">CSA2 (V4.1-Flash CED + HSI 16K)</option>
+                </optgroup>
+              </select>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-L" class="field-label">层数 <span data-latex="L">L</span></label>
+                  <span class="field-unit">layers</span>
+                </div>
+                <input type="number" id="inp-L" class="num-input" min="1" max="256" step="1" value="68">
+                <input type="range" id="inp-L-range" class="range-input" data-sync-target="inp-L" min="1" max="160" step="1" value="68" aria-label="层数滑块">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-Hq" class="field-label">查询头数 <span data-latex="H_q">H_q</span></label>
+                  <span class="field-unit">heads</span>
+                </div>
+                <input type="number" id="inp-Hq" class="num-input" min="1" max="256" step="1" value="128">
+                <input type="range" id="inp-Hq-range" class="range-input" data-sync-target="inp-Hq" min="8" max="256" step="8" value="128" aria-label="查询头数滑块">
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-Hkv" class="field-label">KV 头数 <span data-latex="H_{\mathrm{kv}}">H_kv</span></label>
+                  <span id="hint-Hkv" class="field-hint">MQA=1</span>
+                </div>
+                <input type="number" id="inp-Hkv" class="num-input" min="1" max="256" step="1" value="1">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-dR" class="field-label">RoPE 维度 <span data-latex="d_R">d_R</span></label>
+                  <span class="field-unit">dims</span>
+                </div>
+                <input type="number" id="inp-dR" class="num-input" min="0" max="256" step="16" value="64">
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-dk" class="field-label">Key 维度 <span data-latex="d_k">d_k</span></label>
+                  <span class="field-unit">dims</span>
+                </div>
+                <input type="number" id="inp-dk" class="num-input" min="32" max="1024" step="16" value="256">
+                <input type="range" id="inp-dk-range" class="range-input" data-sync-target="inp-dk" min="64" max="576" step="32" value="256" aria-label="Key 维度滑块">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-dv" class="field-label">Value 维度 <span data-latex="d_v">d_v</span></label>
+                  <span class="field-unit">dims</span>
+                </div>
+                <input type="number" id="inp-dv" class="num-input" min="32" max="1024" step="16" value="192">
+                <input type="range" id="inp-dv-range" class="range-input" data-sync-target="inp-dv" min="64" max="512" step="32" value="192" aria-label="Value 维度滑块">
+              </div>
+            </div>
+
+            <div class="toggle-list">
+              <label class="toggle-item" for="inp-shared-kv">
+                <input type="checkbox" id="inp-shared-kv" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">Shared-KV (K/V 共享缓冲区)</span>
+              </label>
+
+              <label class="toggle-item" for="inp-mla-absorbed">
+                <input type="checkbox" id="inp-mla-absorbed">
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">MLA Decode 矩阵吸收</span>
+              </label>
+
+              <label class="toggle-item" for="inp-vo-rope">
+                <input type="checkbox" id="inp-vo-rope">
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">VO-RoPE (开启旋转值 / 关为无旋转)</span>
+              </label>
+
+              <label class="toggle-item" for="inp-causal">
+                <input type="checkbox" id="inp-causal" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">Causal Mask (因果掩码)</span>
+              </label>
+            </div>
+
+            <div class="param-subblock" id="subblock-swa-compress">
+              <div class="param-subblock-header">
+                <span class="param-subblock-title">滑窗与序列压缩 (SWA / Seq-Compress / Record)</span>
+              </div>
+
+              <div class="toggle-list">
+                <label class="toggle-item" for="inp-swa-enabled">
+                  <input type="checkbox" id="inp-swa-enabled">
+                  <span class="toggle-switch" aria-hidden="true"></span>
+                  <span class="toggle-text">启用滑窗注意力 (SWA / 混合层)</span>
+                </label>
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-swa-window" class="field-label">滑窗大小 <span data-latex="W">W</span></label>
+                  <span class="field-unit">128..8192 tok</span>
+                </div>
+                <input type="number" id="inp-swa-window" class="num-input" min="128" max="8192" step="128" value="4096">
+                <input type="range" id="inp-swa-window-range" class="range-input" data-sync-target="inp-swa-window" min="128" max="8192" step="128" value="4096" aria-label="滑窗大小滑块">
+                <div id="swa-window-presets" class="quick-chips quick-chips-5" role="group" aria-label="常用 SWA 滑窗大小">
+                  <button type="button" class="chip-btn" data-swa-w="512">512</button>
+                  <button type="button" class="chip-btn" data-swa-w="1024">1K</button>
+                  <button type="button" class="chip-btn" data-swa-w="2048">2K</button>
+                  <button type="button" class="chip-btn active" data-swa-w="4096">4K</button>
+                  <button type="button" class="chip-btn" data-swa-w="8192">8K</button>
+                </div>
+              </div>
+
+              <div class="field-grid-2">
+                <div class="field-block">
+                  <div class="field-label-row">
+                    <label for="inp-swa-ratio" class="field-label">SWA 层比例</label>
+                    <span class="field-unit">0..1</span>
+                  </div>
+                  <input type="number" id="inp-swa-ratio" class="num-input" min="0" max="1" step="0.05" value="0">
+                  <input type="range" id="inp-swa-ratio-range" class="range-input" data-sync-target="inp-swa-ratio" min="0" max="1" step="0.05" value="0" aria-label="SWA 层比例滑块">
+                </div>
+
+                <div class="field-block">
+                  <div class="field-label-row">
+                    <label for="inp-kv-seq-compress" class="field-label">压缩比 <span data-latex="C_{\mathrm{kv}}">C_kv</span></label>
+                    <span class="field-unit">1..512x</span>
+                  </div>
+                  <input type="number" id="inp-kv-seq-compress" class="num-input" min="1" max="512" step="1" value="1">
+                </div>
+              </div>
+
+              <div class="field-grid-2">
+                <div class="field-block">
+                  <div class="field-label-row">
+                    <label for="inp-local-swa-window" class="field-label">残差窗 <span data-latex="W_{\mathrm{loc}}">W_loc</span></label>
+                    <span class="field-unit">0..8192</span>
+                  </div>
+                  <input type="number" id="inp-local-swa-window" class="num-input" min="0" max="8192" step="16" value="0">
+                </div>
+
+                <div class="field-block">
+                  <div class="field-label-row">
+                    <label for="inp-kv-extra-bytes" class="field-label">附加字节 <span data-latex="b_{\mathrm{ext}}">b_ext</span></label>
+                    <span class="field-unit">0..1024 B</span>
+                  </div>
+                  <input type="number" id="inp-kv-extra-bytes" class="num-input" min="0" max="1024" step="1" value="0">
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- Group 2: Context, Batch & Precision -->
+        <details id="group-context" class="param-group" open>
+          <summary class="param-group-summary">
+            <span class="group-index">02</span>
+            <span class="group-title">上下文, 批大小与精度</span>
+            <span class="group-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="param-group-body">
+            <div class="field-block">
+              <div class="field-label-row">
+                <label for="inp-N" class="field-label">上下文长度 <span data-latex="N">N</span></label>
+                <span class="field-unit">tokens</span>
+              </div>
+              <input type="number" id="inp-N" class="num-input" min="1024" max="4194304" step="1024" value="131072">
+              <input type="range" id="inp-N-range" class="range-input" data-sync-target="inp-N" data-scale="log2" min="12" max="21" step="1" value="17" aria-label="上下文长度对数滑块">
+              <div id="n-quick-chips" class="quick-chips" role="group" aria-label="常用上下文长度">
+                <button type="button" class="chip-btn" data-n="4096">4K</button>
+                <button type="button" class="chip-btn" data-n="32768">32K</button>
+                <button type="button" class="chip-btn active" data-n="131072">128K</button>
+                <button type="button" class="chip-btn" data-n="524288">512K</button>
+                <button type="button" class="chip-btn" data-n="1048576">1M</button>
+                <button type="button" class="chip-btn" data-n="2097152">2M</button>
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-B" class="field-label">批大小 <span data-latex="B">B</span></label>
+                  <span class="field-unit">1..256</span>
+                </div>
+                <input type="number" id="inp-B" class="num-input" min="1" max="256" step="1" value="1">
+                <input type="range" id="inp-B-range" class="range-input" data-sync-target="inp-B" min="1" max="256" step="1" value="1" aria-label="批大小滑块">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-Nq" class="field-label">Decode <span data-latex="N_q">N_q</span></label>
+                  <span class="field-unit">投机 1..16</span>
+                </div>
+                <input type="number" id="inp-Nq" class="num-input" min="1" max="16" step="1" value="1">
+                <input type="range" id="inp-Nq-range" class="range-input" data-sync-target="inp-Nq" min="1" max="16" step="1" value="1" aria-label="Decode 步数滑块">
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <label for="inp-fwd-prec" class="field-label">前向计算精度</label>
+                <select id="inp-fwd-prec" class="select-control">
+                  <option value="BF16">BF16</option>
+                  <option value="FP8" selected>FP8</option>
+                  <option value="FP4">FP4</option>
+                </select>
+              </div>
+
+              <div class="field-block">
+                <label for="inp-kv-prec" class="field-label">KV Cache 存储精度</label>
+                <select id="inp-kv-prec" class="select-control">
+                  <option value="BF16">BF16 (2 B)</option>
+                  <option value="FP8" selected>FP8 (1 B)</option>
+                  <option value="FP4s">FP4s (0.5625 B)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <label for="inp-bwd-prec" class="field-label">反向计算精度</label>
+                <select id="inp-bwd-prec" class="select-control">
+                  <option value="BF16">BF16</option>
+                  <option value="FP8" selected>FP8</option>
+                </select>
+              </div>
+
+              <div class="field-block">
+                <label for="inp-obuf-prec" class="field-label"><span data-latex="O_{\mathrm{buf}}">O_buf</span> 累加精度</label>
+                <select id="inp-obuf-prec" class="select-control">
+                  <option value="BF16">BF16 (2 B)</option>
+                  <option value="FP32" selected>FP32 (4 B)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- Group 3: Sparse Attention & Indexer -->
+        <details id="group-sparse" class="param-group" open>
+          <summary class="param-group-summary">
+            <span class="group-index">03</span>
+            <span class="group-title">稀疏注意力与索引器 (Sparse &amp; Indexer)</span>
+            <span class="group-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="param-group-body">
+            <div class="toggle-list">
+              <label class="toggle-item" for="inp-sparse">
+                <input type="checkbox" id="inp-sparse" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">启用稀疏注意力 (Sparse Attention)</span>
+              </label>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-Bk" class="field-label">块大小 <span data-latex="B_k">B_k</span></label>
+                  <span id="hint-Bk" class="field-hint">4 KiB 对齐</span>
+                </div>
+                <input type="number" id="inp-Bk" class="num-input" min="1" max="256" step="1" value="16">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-k" class="field-label">Top-<span data-latex="k">k</span> 选中块数</label>
+                  <span class="field-unit">blocks</span>
+                </div>
+                <input type="number" id="inp-k" class="num-input" min="1" max="16384" step="1" value="128">
+              </div>
+            </div>
+
+            <div class="toggle-list">
+              <label class="toggle-item" for="inp-indexer">
+                <input type="checkbox" id="inp-indexer" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">启用独立索引器 (Indexer)</span>
+              </label>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-HI" class="field-label">索引头数 <span data-latex="H_I">H_I</span></label>
+                  <span class="field-unit">heads</span>
+                </div>
+                <input type="number" id="inp-HI" class="num-input" min="0" max="128" step="1" value="16">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-dI" class="field-label">索引维度 <span data-latex="d_I">d_I</span></label>
+                  <span class="field-unit">dims</span>
+                </div>
+                <input type="number" id="inp-dI" class="num-input" min="16" max="512" step="16" value="128">
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="inp-Cidx" class="field-label">索引压缩比 <span data-latex="C_{\mathrm{idx}}">C_idx</span></label>
+                  <span id="hint-Cidx" class="field-hint hint-warn hidden" hidden></span>
+                </div>
+                <select id="inp-Cidx" class="select-control">
+                  <option value="1">1x (不压缩)</option>
+                  <option value="2">2x</option>
+                  <option value="4" selected>4x (MSA2 / V4 CSA)</option>
+                  <option value="8">8x</option>
+                </select>
+              </div>
+
+              <div class="field-block">
+                <label for="inp-idx-prec" class="field-label">索引器精度</label>
+                <select id="inp-idx-prec" class="select-control">
+                  <option value="BF16">BF16</option>
+                  <option value="FP16">FP16</option>
+                  <option value="FP8">FP8</option>
+                  <option value="FP4s" selected>FP4s (0.5625 B)</option>
+                  <option value="MXFP4">MXFP4 (0.53125 B)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <label for="inp-lookahead" class="field-label">前瞻层数 <span data-latex="m">m</span></label>
+                <select id="inp-lookahead" class="select-control">
+                  <option value="0">0 (同步串行)</option>
+                  <option value="1">1 (提前 1 层)</option>
+                  <option value="2" selected>2 (MSA2 默认提前 2 层)</option>
+                  <option value="3">3 (提前 3 层)</option>
+                  <option value="4">4 (提前 4 层)</option>
+                </select>
+              </div>
+
+              <div class="field-block">
+                <label for="inp-hsi-pool" class="field-label">HSI 有界候选池</label>
+                <select id="inp-hsi-pool" class="select-control">
+                  <option value="0" selected>0 (全量扫描)</option>
+                  <option value="8192">8192 (8K)</option>
+                  <option value="16384">16384 (16K HSI)</option>
+                  <option value="32768">32768 (32K)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-block">
+              <div class="field-label-row">
+                <label for="inp-cl-kv" class="field-label">跨层 KV 唯一比例</label>
+                <span class="field-unit">0.05..1.0</span>
+              </div>
+              <div class="inline-slider-row">
+                <input type="range" id="inp-cl-kv-range" class="range-input" data-sync-target="inp-cl-kv" min="0.05" max="1.0" step="0.01" value="1.0" aria-label="跨层 KV 唯一比例滑块">
+                <input type="number" id="inp-cl-kv" class="num-input num-input-compact" min="0.05" max="1.0" step="0.01" value="1.0">
+              </div>
+            </div>
+
+            <div class="field-block">
+              <div class="field-label-row">
+                <label for="inp-cl-idx" class="field-label">跨层索引复用比例</label>
+                <span class="field-unit">0.0..0.98</span>
+              </div>
+              <div class="inline-slider-row">
+                <input type="range" id="inp-cl-idx-range" class="range-input" data-sync-target="inp-cl-idx" min="0.0" max="0.98" step="0.02" value="0.0" aria-label="跨层索引复用比例滑块">
+                <input type="number" id="inp-cl-idx" class="num-input num-input-compact" min="0.0" max="0.98" step="0.02" value="0.0">
+              </div>
+            </div>
+
+            <div class="field-block">
+              <div class="field-label-row">
+                <label for="inp-ced-ratio" class="field-label">CED Prefill 层比例</label>
+                <span class="field-unit">0.1..1.0</span>
+              </div>
+              <div class="inline-slider-row">
+                <input type="range" id="inp-ced-ratio-range" class="range-input" data-sync-target="inp-ced-ratio" min="0.1" max="1.0" step="0.05" value="1.0" aria-label="CED Prefill 层比例滑块">
+                <input type="number" id="inp-ced-ratio" class="num-input num-input-compact" min="0.1" max="1.0" step="0.05" value="1.0">
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- Group 4: Training Backward & Tile -->
+        <details id="group-backward" class="param-group" open>
+          <summary class="param-group-summary">
+            <span class="group-index">04</span>
+            <span class="group-title">训练反向算子 (Training Backward &amp; Tile)</span>
+            <span class="group-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="param-group-body">
+            <div class="field-grid-2">
+              <div class="field-block">
+                <label for="inp-Br" class="field-label">Query Tile <span data-latex="B_r">B_r</span></label>
+                <select id="inp-Br" class="select-control">
+                  <option value="64">64</option>
+                  <option value="128" selected>128</option>
+                </select>
+              </div>
+
+              <div class="field-block">
+                <label for="inp-Bc" class="field-label">KV Tile <span data-latex="B_c">B_c</span></label>
+                <select id="inp-Bc" class="select-control">
+                  <option value="32">32</option>
+                  <option value="64" selected>64</option>
+                  <option value="128">128</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <label for="inp-traversal" class="field-label">遍历调度策略</label>
+                <select id="inp-traversal" class="select-control">
+                  <option value="auto" selected>auto (自动择优)</option>
+                  <option value="Q-Outer">Q-Outer</option>
+                  <option value="KV-Outer">KV-Outer</option>
+                </select>
+              </div>
+
+              <div class="field-block">
+                <label for="inp-chunk-Nc" class="field-label">KV-Outer 分块 <span data-latex="N_c">N_c</span></label>
+                <select id="inp-chunk-Nc" class="select-control">
+                  <option value="0" selected>0 (不分块)</option>
+                  <option value="16384">16384 (16K)</option>
+                  <option value="32768">32768 (32K)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="toggle-list">
+              <label class="toggle-item" for="inp-double-buf">
+                <input type="checkbox" id="inp-double-buf" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">双缓冲流水线 (Double Buffer)</span>
+              </label>
+
+              <label class="toggle-item" for="inp-recompute">
+                <input type="checkbox" id="inp-recompute" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">FlashAttention <span data-latex="QK^\top">QK^T</span> 重算</span>
+              </label>
+
+              <label class="toggle-item" for="inp-fake-acc">
+                <input type="checkbox" id="inp-fake-acc">
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">Fake Accumulator (省 64 KiB TMA)</span>
+              </label>
+
+              <label class="toggle-item" for="inp-kl-bwd">
+                <input type="checkbox" id="inp-kl-bwd">
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">独立 Sparse KL 反向重算</span>
+              </label>
+            </div>
+          </div>
+        </details>
+
+        <!-- Group 5: System VRAM, Parallelism & SSD Offload -->
+        <details id="group-system" class="param-group" open>
+          <summary class="param-group-summary">
+            <span class="group-index">05</span>
+            <span class="group-title">系统显存, 并行与 MFlashKV SSD 卸载</span>
+            <span class="group-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="param-group-body">
+            <div class="field-block">
+              <div class="field-label-row">
+                <label for="inp-kv-budget" class="field-label">单卡 KV 显存预算</label>
+                <span class="field-unit">GiB</span>
+              </div>
+              <div class="inline-slider-row">
+                <input type="range" id="inp-kv-budget-range" class="range-input" data-sync-target="inp-kv-budget" min="2" max="288" step="2" value="16" aria-label="单卡 KV 预算滑块">
+                <input type="number" id="inp-kv-budget" class="num-input num-input-compact" min="1" max="512" step="1" value="16">
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <label for="inp-tp" class="field-label">张量并行 <span data-latex="\mathrm{TP}">TP</span></label>
+                <select id="inp-tp" class="select-control">
+                  <option value="1" selected>1</option>
+                  <option value="2">2</option>
+                  <option value="4">4</option>
+                  <option value="8">8</option>
+                </select>
+              </div>
+
+              <div class="field-block">
+                <label for="inp-cp" class="field-label">上下文并行 <span data-latex="\mathrm{CP}">CP</span></label>
+                <select id="inp-cp" class="select-control">
+                  <option value="1" selected>1</option>
+                  <option value="2">2</option>
+                  <option value="4">4</option>
+                  <option value="8">8</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-row">
+              <label for="inp-cp-scheme" class="field-label"><span data-latex="\mathrm{CP}">CP</span> 并行通信协议</label>
+              <select id="inp-cp-scheme" class="select-control">
+                <option value="ring_splitkv" selected>Ring (Prefill) + Split-KV (Decode)</option>
+                <option value="magisparse">MagiSparse (稀疏块按需拉取)</option>
+                <option value="ulysses">Ulysses All-to-All (Head 切分)</option>
+              </select>
+            </div>
+
+            <div class="field-row">
+              <label for="inp-scaleup-mode" class="field-label">Scale-Up 互联仿真模式</label>
+              <select id="inp-scaleup-mode" class="select-control">
+                <option value="auto" selected>硬件默认 (Auto)</option>
+                <option value="force_on">强制有 Scale-Up (NVLink/HCCS/IF)</option>
+                <option value="force_off">强制无 Scale-Up (PCIe-Only)</option>
+              </select>
+            </div>
+
+            <div class="toggle-list">
+              <label class="toggle-item" for="inp-ssd-offload">
+                <input type="checkbox" id="inp-ssd-offload" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">启用 MFlashKV SSD 卸载 (4 KiB Page)</span>
+              </label>
+            </div>
+
+            <div class="field-block">
+              <div class="field-label-row">
+                <label for="inp-lru-hit" class="field-label">热块 LRU 命中率</label>
+                <span class="field-unit">%</span>
+              </div>
+              <div class="inline-slider-row">
+                <input type="range" id="inp-lru-hit-range" class="range-input" data-sync-target="inp-lru-hit" min="0" max="99.9" step="0.5" value="93.8" aria-label="LRU 命中率滑块">
+                <input type="number" id="inp-lru-hit" class="num-input num-input-compact" min="0" max="99.9" step="0.1" value="93.8">
+              </div>
+            </div>
+
+            <div class="field-block">
+              <div class="field-label-row">
+                <label for="inp-moe-win" class="field-label">2 层前瞻隐藏窗口 (<span data-latex="m=2">m=2</span>)</label>
+                <span class="field-unit"><span data-latex="\mu\mathrm{s}">us</span></span>
+              </div>
+              <input type="number" id="inp-moe-win" class="num-input" min="10" max="5000" step="10" value="812">
+            </div>
+
+            <div id="ssd-residency-card" class="ssd-residency-card" aria-live="polite">
+              <div class="ssd-res-head">
+                <span class="ssd-res-title">MFlashKV 显存驻留拆解</span>
+                <span class="badge status-pass">初始化中</span>
+              </div>
+              <div class="ssd-res-bar" aria-hidden="true"></div>
+              <div class="ssd-res-legend"></div>
+            </div>
+          </div>
+        </details>
+
+        <!-- Group 6: Target Hardware Custom Override -->
+        <details id="custom-hw-panel" class="param-group param-group-hw">
+          <summary class="param-group-summary">
+            <span class="group-index">06</span>
+            <span class="group-title">目标硬件自定义覆盖</span>
+            <span class="group-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="param-group-body">
+            <p class="panel-note">修改以下字段将覆盖当前所选芯片参数, 实时重新计算所有约束与 Roofline.</p>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-vram" class="field-label">VRAM 容量</label>
+                  <span class="field-unit">GB</span>
+                </div>
+                <input type="number" id="hw-vram" class="num-input" min="4" max="1024" step="1" value="80">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-bw" class="field-label">HBM 带宽</label>
+                  <span class="field-unit">GB/s</span>
+                </div>
+                <input type="number" id="hw-bw" class="num-input" min="50" max="32000" step="10" value="3350">
+              </div>
+            </div>
+
+            <div class="field-grid-3">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-bf16" class="field-label">BF16</label>
+                  <span class="field-unit">TF</span>
+                </div>
+                <input type="number" id="hw-bf16" class="num-input" min="10" max="50000" step="1" value="989.5">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-fp8" class="field-label">FP8</label>
+                  <span class="field-unit">TF</span>
+                </div>
+                <input type="number" id="hw-fp8" class="num-input" min="0" max="100000" step="1" value="1979">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-fp4" class="field-label">FP4</label>
+                  <span class="field-unit">TF</span>
+                </div>
+                <input type="number" id="hw-fp4" class="num-input" min="0" max="200000" step="1" value="0">
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-smem" class="field-label">SMEM / SM</label>
+                  <span class="field-unit">KiB</span>
+                </div>
+                <input type="number" id="hw-smem" class="num-input" min="32" max="1024" step="4" value="228">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-rf" class="field-label">RF / SM</label>
+                  <span class="field-unit">KiB</span>
+                </div>
+                <input type="number" id="hw-rf" class="num-input" min="64" max="1024" step="16" value="256">
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <label for="hw-mma-m" class="field-label">MMA <span data-latex="M">M</span> 粒度</label>
+                <select id="hw-mma-m" class="select-control">
+                  <option value="64">64</option>
+                  <option value="128" selected>128</option>
+                </select>
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-pcie" class="field-label">PCIe 有效带宽</label>
+                  <span class="field-unit">GB/s</span>
+                </div>
+                <input type="number" id="hw-pcie" class="num-input" min="4" max="500" step="1" value="50">
+              </div>
+            </div>
+
+            <div class="field-block">
+              <div class="field-label-row">
+                <label for="hw-nvlink" class="field-label">Scale-Up 双向带宽 (NVLink/HCCS/IF)</label>
+                <span class="field-unit">GB/s</span>
+              </div>
+              <input type="number" id="hw-nvlink" class="num-input" min="0" max="10000" step="10" value="400">
+            </div>
+
+            <div class="field-grid-3">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-sfu-bf16" class="field-label" title="BF16 SFU 平衡阈值 R_HW (FLOPs/exp)"><span data-latex="R_{\mathrm{HW}}^{\mathrm{BF16}}">SFU BF16</span></label>
+                  <span class="field-unit" title="FLOPs/exp">F/exp</span>
+                </div>
+                <input type="number" id="hw-sfu-bf16" class="num-input" min="32" max="4096" step="16" value="512">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-sfu-fp8" class="field-label" title="FP8 SFU 平衡阈值 R_HW (FLOPs/exp)"><span data-latex="R_{\mathrm{HW}}^{\mathrm{FP8}}">SFU FP8</span></label>
+                  <span class="field-unit" title="FLOPs/exp">F/exp</span>
+                </div>
+                <input type="number" id="hw-sfu-fp8" class="num-input" min="32" max="4096" step="16" value="1024">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-sfu-fp4" class="field-label" title="FP4 SFU 平衡阈值 R_HW (FLOPs/exp)"><span data-latex="R_{\mathrm{HW}}^{\mathrm{FP4}}">SFU FP4</span></label>
+                  <span class="field-unit" title="FLOPs/exp">F/exp</span>
+                </div>
+                <input type="number" id="hw-sfu-fp4" class="num-input" min="32" max="8192" step="16" value="2048">
+              </div>
+            </div>
+
+            <div class="toggle-list">
+              <label class="toggle-item" for="hw-native-fp8">
+                <input type="checkbox" id="hw-native-fp8" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">支持原生 FP8 Tensor Core</span>
+              </label>
+
+              <label class="toggle-item" for="hw-native-fp4">
+                <input type="checkbox" id="hw-native-fp4">
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">支持原生 FP4 Tensor Core</span>
+              </label>
+
+              <label class="toggle-item" for="hw-has-nvlink">
+                <input type="checkbox" id="hw-has-nvlink" checked>
+                <span class="toggle-switch" aria-hidden="true"></span>
+                <span class="toggle-text">具备高速 Scale-Up 互联 (NVLink/HCCS/IF)</span>
+              </label>
+            </div>
+
+            <div class="hw-panel-footer">
+              <button type="button" id="btn-hw-reset" class="btn btn-secondary btn-xs">恢复所选硬件默认规格</button>
+            </div>
+          </div>
+        </details>
+      </form>
+    </aside>
+
+    <!-- Right Main Analysis Workspace -->
+    <main class="main-workspace" aria-label="计算分析工作区">
+      <!-- Top KPI Summary Strip (6 Cards) -->
+      <section id="kpi-strip" class="kpi-strip" aria-label="核心性能指标总览">
+        <article class="kpi-card" id="kpi-decode-ai">
+          <div class="kpi-header">
+            <span class="kpi-label">Fwd Decode <span data-latex="\mathrm{AI}">AI</span> vs <span data-latex="I^*">I*</span></span>
+            <span class="badge status-info" data-kpi-badge>--</span>
+          </div>
+          <div class="kpi-value" data-kpi-value>--</div>
+          <div class="kpi-sub" data-kpi-sub>FLOP/B | 脊点对比</div>
+        </article>
+
+        <article class="kpi-card" id="kpi-prefill-speedup">
+          <div class="kpi-header">
+            <span class="kpi-label">Fwd Prefill 理论加速</span>
+            <span class="badge status-info" data-kpi-badge>--</span>
+          </div>
+          <div class="kpi-value" data-kpi-value>--</div>
+          <div class="kpi-sub" data-kpi-sub>vs 同维 Dense Prefill</div>
+        </article>
+
+        <article class="kpi-card" id="kpi-bwd-status">
+          <div class="kpi-header">
+            <span class="kpi-label">训练反向 Bwd &amp; SMEM</span>
+            <span class="badge status-info" data-kpi-badge>--</span>
+          </div>
+          <div class="kpi-value" data-kpi-value>--</div>
+          <div class="kpi-sub" data-kpi-sub>Bwd AI | SMEM 状态</div>
+        </article>
+
+        <article class="kpi-card" id="kpi-kv-mem">
+          <div class="kpi-header">
+            <span class="kpi-label">KV Cache 显存 &amp; <span data-latex="B_{\max}">B_max</span></span>
+            <span class="badge status-info" data-kpi-badge>--</span>
+          </div>
+          <div class="kpi-value" data-kpi-value>--</div>
+          <div class="kpi-sub" data-kpi-sub>单样本占用 | 最大并发</div>
+        </article>
+
+        <article class="kpi-card" id="kpi-ssd-raf">
+          <div class="kpi-header">
+            <span class="kpi-label">SSD 4 KiB 读放大 <span data-latex="\mathrm{RAF}">RAF</span></span>
+            <span class="badge status-info" data-kpi-badge>--</span>
+          </div>
+          <div class="kpi-value" data-kpi-value>--</div>
+          <div class="kpi-sub" data-kpi-sub>单块字节与页对齐效率</div>
+        </article>
+
+        <article class="kpi-card kpi-card-highlight kpi-card-clickable" id="kpi-constraints-pass" tabindex="0" role="button" title="点击跳转至七重硬件约束详细体检">
+          <div class="kpi-header">
+            <span class="kpi-label">七重硬件约束体检</span>
+            <span class="badge status-pass" data-kpi-badge>--</span>
+          </div>
+          <div class="kpi-value" data-kpi-value>-- / 7</div>
+          <div class="kpi-sub" data-kpi-sub>综合硬件适配度评分</div>
+        </article>
+      </section>
+
+      <!-- Tab Navigation Bar (6 Compact Tabs -> Single Row >= 1280px) -->
+      <nav id="main-tabs" class="tabs-nav" role="tablist" aria-label="分析视图切换">
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-overview" data-tab="tab-overview">
+          <span class="tab-num">1</span>
+          <span>总览与七重约束</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-roofline" data-tab="tab-roofline">
+          <span class="tab-num">2</span>
+          <span>Roofline 与硬件包络</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-backward" data-tab="tab-backward">
+          <span class="tab-num">3</span>
+          <span>训练反向 Bwd</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-scaling" data-tab="tab-scaling">
+          <span class="tab-num">4</span>
+          <span>稀疏索引与扩展</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-parallel" data-tab="tab-parallel">
+          <span class="tab-num">5</span>
+          <span>推理并行 TP/CP</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-matrix" data-tab="tab-matrix">
+          <span class="tab-num">6</span>
+          <span>多卡矩阵与 A/B</span>
+        </button>
+      </nav>
+
+      <!-- Tab 1: Overview & 7-Wall Scorecard -->
+      <section id="tab-overview" class="tab-panel active" role="tabpanel" aria-label="总览与七重硬件约束体检">
+        <div id="overview-banner" class="status-banner">
+          <div class="banner-main">
+            <span class="banner-kicker">7-Wall Hardware Scorecard</span>
+            <span id="overview-summary-text" class="banner-text">正在初始化硬件物理约束评估...</span>
+          </div>
+          <div id="overview-tags" class="banner-tags"></div>
+        </div>
+
+        <div id="topology-override-notice" class="status-banner status-warn hidden" role="status" aria-live="polite" hidden></div>
+
+        <!-- Active GPU Microarchitecture Capability Strip -->
+        <section id="hw-capability-strip" class="hw-capability-strip" aria-label="目标硬件微架构能力边界"></section>
+
+        <!-- 7-Constraints Interactive Toolbar -->
+        <div id="constraints-toolbar" class="constraints-toolbar" aria-label="七重约束筛选与视图切换">
+          <div class="constraints-toolbar-left">
+            <div id="constraints-status-filters" class="filter-pills" role="group" aria-label="按约束状态筛选">
+              <button type="button" class="filter-pill active" data-c-status="all" aria-pressed="true">全部 (7)</button>
+              <button type="button" class="filter-pill" data-c-status="fail" aria-pressed="false">失败 FAIL</button>
+              <button type="button" class="filter-pill" data-c-status="warn" aria-pressed="false">告警 WARN</button>
+              <button type="button" class="filter-pill" data-c-status="pass" aria-pressed="false">通过 PASS</button>
+            </div>
+            <div id="constraints-jump-pills" class="constraints-jump-pills" role="group" aria-label="快速定位 C1 至 C7 约束"></div>
+          </div>
+          <div class="constraints-toolbar-right">
+            <div id="constraints-view-toggle" class="segmented-control" role="group" aria-label="七重约束布局密度">
+              <button type="button" class="seg-btn active" data-view="expanded" aria-pressed="true" title="2 列宽幅大卡 + C7 通栏展示完整公式与微架构诊断">详细大卡</button>
+              <button type="button" class="seg-btn" data-view="wide" aria-pressed="false" title="单列全宽双栏深读视图, 适合技术评审与投屏">全宽深读</button>
+              <button type="button" class="seg-btn" data-view="compact" aria-pressed="false" title="紧凑卡片总览, 点击卡片放大检视">紧凑总览</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="constraints-grid" class="constraints-grid view-expanded" aria-live="polite"></div>
+
+        <div class="chart-grid-2">
+          <article class="panel-card">
+            <header class="card-header">
+              <div>
+                <h2 class="card-title">片上 SMEM / RF 预算与遍历调度</h2>
+                <p class="card-desc">正向 / 反向 Tile 占用, TMA 64 KiB 余量与 Q-Outer / KV-Outer 临界区</p>
+              </div>
+            </header>
+            <div id="chart-walls-smem" class="chart-host"></div>
+          </article>
+
+          <article class="panel-card">
+            <header class="card-header">
+              <div>
+                <h2 class="card-title">MMA Tile 填充率与 4 KiB SSD 页对齐</h2>
+                <p class="card-desc">Decode <span data-latex="M">M</span> 维填充效率与块大小 <span data-latex="B_k">B_k</span> 对 NVMe 4 KiB 页读放大 <span data-latex="\mathrm{RAF}">RAF</span> 的影响</p>
+              </div>
+            </header>
+            <div id="chart-tile-ssd" class="chart-host"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Tab 2: Forward Roofline & Hardware Envelopes -->
+      <section id="tab-roofline" class="tab-panel" role="tabpanel" aria-label="前向 Fwd Roofline 与多硬件包络边界">
+        <div class="formula-strip" aria-label="Roofline 与硬件包络核心公式">
+          <span class="formula-strip-kicker">Core Equations</span>
+          <span class="formula-strip-item" data-latex="I^* = \frac{P_{\mathrm{TC}}}{B_{\mathrm{HBM}}}">I* = P_TC / B_HBM</span>
+          <span class="formula-strip-item" data-latex="P_{\mathrm{att}} = \min\!\left(\eta_{\mathrm{MMA}} P_{\mathrm{TC}},\, I_{\mathrm{dec}} B_{\mathrm{HBM}},\, \eta_{\mathrm{SFU}} P_{\mathrm{TC}}\right)">P_att = min(eta_MMA P_TC, I_dec B_HBM, eta_SFU P_TC)</span>
+          <span class="formula-strip-item" data-latex="(d_k + d_v)^* = \frac{R_{\mathrm{HW}}}{2}">(d_k+d_v)* = R_HW / 2</span>
+        </div>
+
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">多芯片 Log-Log Roofline 模型 (Decode / Prefill)</h2>
+              <p class="card-desc">悬停数据点查看各架构在不同精度下的 FLOPs, HBM IO, <span data-latex="\mathrm{AI}">AI</span> 脊点 <span data-latex="I^*">I*</span> 与 SFU 软顶限制</p>
+            </div>
+            <div id="roofline-legend" class="chart-legend-slot"></div>
+          </header>
+          <div id="chart-roofline" class="chart-host chart-host-tall"></div>
+        </article>
+
+        <!-- Hardware Envelope Frontier Chart (attn_bound.md / flashattn.md) -->
+        <article id="envelope-frontier-card" class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">多硬件微架构包络边界 (SFU / SMEM-TMEM / FA2-FA4 Frontier)</h2>
+              <p class="card-desc">量化 BF16 / FP8 / FP4 下 SFU 指数墙平衡点 <span data-latex="(d_k+d_v)^*">(d_k+d_v)*</span>, 片上 SMEM/TMEM/2-CTA 池与 2D <span data-latex="(d_k, d_v)">(d_k, d_v)</span> 可行多胞体</p>
+            </div>
+            <div id="envelope-mode-pills" class="segmented-control" role="group" aria-label="硬件包络图表模式">
+              <button type="button" class="seg-btn active" data-env-mode="dual" aria-pressed="true">SFU + 片上池双视窗</button>
+              <button type="button" class="seg-btn" data-env-mode="multi_gpu" aria-pressed="false">多卡 SFU 包络对比</button>
+              <button type="button" class="seg-btn" data-env-mode="polytope_2d" aria-pressed="false">2D 可行设计域</button>
+            </div>
+          </header>
+          <div id="chart-hw-envelope" class="chart-host chart-host-tall"></div>
+        </article>
+
+        <!-- Cross-Hardware Microarchitecture Envelope Capability Table -->
+        <article id="hw-envelope-table-card" class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">跨代 GPU / NPU 微架构包络参数对照表</h2>
+              <p class="card-desc">对比架构代际, FlashAttention 范式 (FA2/FA3/FA4), SMEM/TMEM/2-CTA 池, SFU TExp/s 与 Scale-Up 延迟, 点击任意行切换芯片</p>
+            </div>
+            <button type="button" id="btn-envelope-toggle-all" class="btn btn-secondary btn-xs">展开全部 23 款</button>
+          </header>
+          <div class="table-wrap">
+            <table id="hw-envelope-table" class="data-table data-table-matrix">
+              <thead>
+                <tr>
+                  <th>硬件平台 &amp; 架构</th>
+                  <th>FA 代际</th>
+                  <th>SMEM / TMEM / 2-CTA</th>
+                  <th>SFU (TExp/s)</th>
+                  <th><span data-latex="(d_k+d_v)^*">(d_k+d_v)*</span> [BF16/FP8/FP4]</th>
+                  <th>Scale-Up 协议与延迟</th>
+                  <th>当前配置包络</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">前向 Decode 与 Prefill 详细物理指标</h2>
+              <p class="card-desc">逐项拆解主干 Attention 与索引器的 FLOPs, 访存字节, 算术强度, SFU 利用率及单步耗时</p>
+            </div>
+          </header>
+          <div class="table-wrap">
+            <table id="fwd-metrics-table" class="data-table">
+              <thead>
+                <tr>
+                  <th>指标项</th>
+                  <th>Decode (单步)</th>
+                  <th>Prefill (全序列)</th>
+                  <th>硬件上限 / 说明</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- Tab 3: Training Backward Operator Deep Analysis -->
+      <section id="tab-backward" class="tab-panel" role="tabpanel" aria-label="训练反向 Bwd 算子深度分析">
+        <div id="bwd-kpi-row" class="bwd-kpi-row"></div>
+
+        <div class="formula-strip" aria-label="训练反向核心物理公式">
+          <span class="formula-strip-kicker">Core Equations</span>
+          <span id="formula-strip-bwd-ratio" class="formula-strip-item" data-latex="\left(\frac{G}{B_k}\right)^* = \frac{(b + 8)\, d_s}{b(d_k + d_v) + 8 d_k}">(G/B_k)* = (b+8)d_s / (b(d_k+d_v)+8d_k)</span>
+          <span id="formula-strip-bwd-gemm" class="formula-strip-item" data-latex="\mathrm{FLOPs}_{\mathrm{bwd}} = 2 H_q T \big((2 + r)\, d_k + 2 d_v\big),\; r \in \{0,1\}">FLOPs_bwd = 2 H_q T ((2+r)d_k + 2d_v)</span>
+          <span class="formula-strip-item" data-latex="\Delta_{\mathrm{atomic}} = -\frac{d_v}{d_k + d_v}">Delta_atomic = -d_v / (d_k + d_v)</span>
+        </div>
+
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">Q-Outer vs KV-Outer 临界交叉线与 SMEM 分解</h2>
+              <p class="card-desc">展示 <span data-latex="G^*">G*</span> 与 <span data-latex="(G/B_k)^*">(G/B_k)*</span> 交叉点, Shared-KV 原子写节省 (<span data-latex="-d_v / (d_k + d_v)">-d_v/(d_k+d_v)</span>) 以及片上 SMEM 分块明细</p>
+            </div>
+          </header>
+          <div id="chart-bwd-crossover" class="chart-host chart-host-tall"></div>
+        </article>
+
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">反向 Tile 配置 (128x64 vs 64x32) 与遍历模式对比矩阵</h2>
+              <p class="card-desc">量化不同分块粒度在 SMEM / RF 余量, <span data-latex="O_{\mathrm{buf}}">O_buf</span> 峰值显存, 反向 <span data-latex="\mathrm{AI}">AI</span> 与原子写竞争上的权衡</p>
+            </div>
+          </header>
+          <div class="table-wrap">
+            <table id="bwd-detail-table" class="data-table">
+              <thead>
+                <tr>
+                  <th>配置方案 (Tile / 遍历)</th>
+                  <th>SMEM (KiB)</th>
+                  <th>TMA 余量</th>
+                  <th><span data-latex="O_{\mathrm{buf}}">O_buf</span> (GiB)</th>
+                  <th>Bwd <span data-latex="\mathrm{AI}">AI</span></th>
+                  <th>原子写 / 状态</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- Tab 4: Sparse Indexer & 4K-2M Scaling -->
+      <section id="tab-scaling" class="tab-panel" role="tabpanel" aria-label="稀疏索引器与 4K-2M 扩展性仿真">
+        <div class="formula-strip" aria-label="稀疏索引与扩展性核心公式">
+          <span class="formula-strip-kicker">Core Equations</span>
+          <span id="formula-strip-scaling-cap" class="formula-strip-item" data-latex="S_{\max} = \frac{L_{\mathrm{dense}}\, H_q (d_k + d_v)}{L_{\mathrm{main,quad}}\, H_q (d_k + d_v) + L_{\mathrm{idx,quad}}\, H_I d_I / C_{\mathrm{idx}}}">S_max = L_dense H_q(d_k+d_v) / (L_main,quad H_q(d_k+d_v) + L_idx,quad H_I d_I / C_idx)</span>
+          <span id="formula-strip-scaling-idx" class="formula-strip-item" data-latex="N_{\mathrm{blk}} = \left\lceil \frac{N_{\mathrm{cand}}}{B_k} \right\rceil,\; N_{\mathrm{cand}} = \min\!\left(\frac{N}{C_{\mathrm{kv}}},\, P_{\mathrm{HSI}}\right)\;\text{if } P_{\mathrm{HSI}} &gt; 0,\;\text{else }\frac{N}{C_{\mathrm{kv}}}">N_blk = ceil(N_cand / B_k), N_cand = min(N/C_kv, P_HSI) if P_HSI &gt; 0 else N/C_kv</span>
+          <span class="formula-strip-item" data-latex="T_{\mathrm{fetch}} = T_{\mathrm{NVMe}} + T_{\mathrm{PCIe}}">T_fetch = T_NVMe + T_PCIe</span>
+          <span class="formula-strip-item" data-latex="\varepsilon_{\mathrm{VO\text{-}RoPE}} \propto \kappa u \rho_{\mathrm{ch}}">err_VO-RoPE ~ kappa u rho_ch</span>
+        </div>
+
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title"><span data-latex="4\mathrm{K} \to 2\mathrm{M}">4K -&gt; 2M</span> 上下文扩展性仿真 (Main vs Indexer &amp; HBM/SSD KV)</h2>
+              <p class="card-desc">沿序列长度对数扫描主干注意力, 索引器 FLOPs/延迟占比, MFlashKV HBM 驻留 vs SSD 逻辑 KV, SWA <span data-latex="O(W)">O(W)</span> 平台与 <span data-latex="O_{\mathrm{buf}}">O_buf</span> 显存墙演进</p>
+            </div>
+          </header>
+          <div id="chart-scaling" class="chart-host chart-host-tall"></div>
+        </article>
+
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">稀疏索引器, MFlashKV SSD 卸载与数值稳定性诊断</h2>
+              <p class="card-desc">核查 32-bit Packed TopK <span data-latex="2^{16}">2^16</span> 块上限, FLOP 守恒定律, Lookahead 掩盖窗口, MFlashKV 显存驻留拆解与 VO-RoPE 误差放大</p>
+            </div>
+          </header>
+          <div id="indexer-diagnostics" class="diagnostics-grid"></div>
+        </article>
+      </section>
+
+      <!-- Tab 5: Inference TP/CP Parallelism & Scale-Up vs PCIe-Only -->
+      <section id="tab-parallel" class="tab-panel" role="tabpanel" aria-label="推理并行 TP/CP 与 Scale-Up 互联分析">
+        <!-- Synchronized Parallelism Control Bar -->
+        <div id="parallel-control-bar" class="parallel-control-bar" aria-label="推理并行与互联快捷控制台">
+          <div class="par-ctrl-group">
+            <span class="par-ctrl-label"><span data-latex="\mathrm{TP}">TP</span> 张量并行</span>
+            <div id="par-tp-pills" class="pill-group" role="group" aria-label="张量并行度 TP">
+              <button type="button" class="pill-btn active" data-tp="1" aria-pressed="true">1</button>
+              <button type="button" class="pill-btn" data-tp="2" aria-pressed="false">2</button>
+              <button type="button" class="pill-btn" data-tp="4" aria-pressed="false">4</button>
+              <button type="button" class="pill-btn" data-tp="8" aria-pressed="false">8</button>
+            </div>
+          </div>
+
+          <div class="par-ctrl-group">
+            <span class="par-ctrl-label"><span data-latex="\mathrm{CP}">CP</span> 上下文并行</span>
+            <div id="par-cp-pills" class="pill-group" role="group" aria-label="上下文并行度 CP">
+              <button type="button" class="pill-btn active" data-cp="1" aria-pressed="true">1</button>
+              <button type="button" class="pill-btn" data-cp="2" aria-pressed="false">2</button>
+              <button type="button" class="pill-btn" data-cp="4" aria-pressed="false">4</button>
+              <button type="button" class="pill-btn" data-cp="8" aria-pressed="false">8</button>
+            </div>
+          </div>
+
+          <div class="par-ctrl-group">
+            <span class="par-ctrl-label"><span data-latex="\mathrm{CP}">CP</span> 协议</span>
+            <div id="par-scheme-pills" class="pill-group" role="group" aria-label="CP 通信协议">
+              <button type="button" class="pill-btn active" data-scheme="ring_splitkv" aria-pressed="true" title="Prefill Ring Pass-KV + Decode Split-KV/Helix">Ring / Split-KV</button>
+              <button type="button" class="pill-btn" data-scheme="magisparse" aria-pressed="false" title="稀疏按需 Top-k 块拉取">MagiSparse</button>
+              <button type="button" class="pill-btn" data-scheme="ulysses" aria-pressed="false" title="Head 维度 All-to-All">Ulysses</button>
+            </div>
+          </div>
+
+          <div class="par-ctrl-group">
+            <span class="par-ctrl-label">互联模式</span>
+            <div id="par-scaleup-pills" class="pill-group" role="group" aria-label="Scale-Up 互联仿真模式">
+              <button type="button" class="pill-btn active" data-scaleup="auto" aria-pressed="true">硬件默认</button>
+              <button type="button" class="pill-btn" data-scaleup="force_on" aria-pressed="false">强制 Scale-Up</button>
+              <button type="button" class="pill-btn" data-scaleup="force_off" aria-pressed="false">强制 PCIe-Only</button>
+            </div>
+          </div>
+
+          <div class="par-ctrl-group par-ctrl-presets">
+            <span class="par-ctrl-label">快捷场景</span>
+            <div id="par-quick-presets" class="pill-group" role="group" aria-label="常用多卡并行组合">
+              <button type="button" class="pill-btn" data-preset-tp="1" data-preset-cp="1">1x</button>
+              <button type="button" class="pill-btn" data-preset-tp="8" data-preset-cp="1">TP=8</button>
+              <button type="button" class="pill-btn" data-preset-tp="1" data-preset-cp="8">CP=8</button>
+              <button type="button" class="pill-btn" data-preset-tp="2" data-preset-cp="4">TP2xCP4</button>
+              <button type="button" class="pill-btn" data-preset-tp="4" data-preset-cp="2">TP4xCP2</button>
+            </div>
+            <span id="par-world-pill" class="badge status-info">P = 1 卡</span>
+          </div>
+        </div>
+
+        <!-- Active Link & Parallelism Verdict Banner -->
+        <div id="parallel-verdict-banner" class="status-banner parallel-verdict-banner" aria-live="polite">
+          <div class="banner-main">
+            <span class="banner-kicker">Inference Parallelism &amp; Scale-Up Link</span>
+            <span class="banner-text">正在初始化 TP / CP 与 Scale-Up / PCIe-Only 并行约束分析...</span>
+          </div>
+        </div>
+
+        <div class="formula-strip" aria-label="推理并行通信核心公式">
+          <span class="formula-strip-kicker">Core Equations</span>
+          <span id="formula-strip-parallel-dup" class="formula-strip-item" data-latex="\mathrm{dup}_{\mathrm{KV}} = \frac{\mathrm{TP}\cdot\lceil H_{\mathrm{kv}} / \mathrm{TP} \rceil}{H_{\mathrm{kv}}}">dup_KV = TP * ceil(H_kv / TP) / H_kv</span>
+          <span class="formula-strip-item" data-latex="G_{\mathrm{loc}} = \frac{\lceil H_q / \mathrm{TP} \rceil}{\max(1,\, \lceil H_{\mathrm{kv}} / \mathrm{TP} \rceil)}">G_loc = ceil(H_q/TP) / ceil(H_kv/TP)</span>
+          <span class="formula-strip-item" data-latex="T_{\mathrm{comm}} = \alpha + \frac{V}{\beta_{\mathrm{eff}}}">T_comm = alpha + V / beta_eff</span>
+          <span id="formula-strip-parallel-hide" class="formula-strip-item" data-latex="R_{\mathrm{hide,step}} = \min_{j}\frac{c_j}{d_j}">R_hide,step = min_j (c_j / d_j)</span>
+        </div>
+
+        <!-- Side-by-Side Scale-Up vs PCIe-Only Resource Constraint Cards -->
+        <div id="parallel-compare-grid" class="parallel-compare-grid">
+          <article id="parallel-card-scaleup" class="panel-card parallel-compare-card parallel-card-scaleup" aria-label="有 Scale-Up 互联资源约束"></article>
+          <article id="parallel-card-pcie" class="panel-card parallel-compare-card parallel-card-pcie" aria-label="无 Scale-Up PCIe-Only 资源约束"></article>
+        </div>
+
+        <!-- TP/CP Scaling & Comm-Breakdown Interactive SVG Chart -->
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title"><span data-latex="\mathrm{TP} / \mathrm{CP}">TP / CP</span> 并行通信拆解与 <span data-latex="4\mathrm{K} \to 2\mathrm{M}">4K-2M</span> 盈亏平衡扩展</h2>
+              <p class="card-desc">左图拆解本地算力/访存与互联通信延迟 (<span data-latex="\alpha + \beta">alpha + beta</span>) 并对照 1x 单卡基线, 右图扫描净加速比与盈亏平衡上下文 <span data-latex="N^*">N*</span></p>
+            </div>
+            <div id="parallel-chart-mode" class="segmented-control" role="group" aria-label="并行图表阶段切换">
+              <button type="button" class="seg-btn active" data-par-chart="decode" aria-pressed="true">Decode 延迟与盈亏平衡</button>
+              <button type="button" class="seg-btn" data-par-chart="prefill" aria-pressed="false">Prefill 掩盖与加速</button>
+            </div>
+          </header>
+          <div id="chart-parallel-scaling" class="chart-host chart-host-tall"></div>
+        </article>
+
+        <!-- Strategy Feasibility Matrix -->
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">推理并行策略可行性矩阵 (Single / TP / CP / TPxCP x Scale-Up / PCIe-Only)</h2>
+              <p class="card-desc">对比各策略在有/无 Scale-Up 互联下的 KV 复制, MMA 塌缩, 通信占比与净加速比, 点击任意行直接应用该并行方案</p>
+            </div>
+            <div id="parallel-matrix-filter" class="filter-pills" role="group" aria-label="按互联模式筛选并行策略">
+              <button type="button" class="filter-pill active" data-par-filter="all" aria-pressed="true">全部</button>
+              <button type="button" class="filter-pill" data-par-filter="scaleup" aria-pressed="false">有 Scale-Up</button>
+              <button type="button" class="filter-pill" data-par-filter="pcie" aria-pressed="false">无 Scale-Up (PCIe-Only)</button>
+            </div>
+          </header>
+          <div class="table-wrap">
+            <table id="parallel-strategy-table" class="data-table data-table-matrix">
+              <thead>
+                <tr>
+                  <th>并行策略与互联</th>
+                  <th>单卡 KV / 复制</th>
+                  <th><span data-latex="G_{\mathrm{loc}}">G_local</span> &amp; MMA</th>
+                  <th>Prefill <span data-latex="R_{\mathrm{hide}}">R_hide</span></th>
+                  <th>Decode 通信占比</th>
+                  <th>Decode 净加速</th>
+                  <th>盈亏平衡 <span data-latex="N^*">N*</span></th>
+                  <th>可行性判定</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- Tab 6: Multi-Hardware Matrix & A/B Compare -->
+      <section id="tab-matrix" class="tab-panel" role="tabpanel" aria-label="多卡硬件对比矩阵与 A/B 方案对比">
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 id="matrix-card-title" class="card-title">多卡 GPU / NPU 同构横向体检矩阵</h2>
+              <p id="matrix-card-desc" class="card-desc">实时在全部内置芯片上同步评估当前 Attention 配置, 点击任意行切换目标芯片</p>
+            </div>
+            <div id="matrix-quadrant-filters" class="filter-pills" role="group" aria-label="按硬件象限筛选">
+              <button type="button" class="filter-pill active" data-quadrant="ALL" aria-pressed="true">全部</button>
+              <button type="button" class="filter-pill" data-quadrant="Flagship" aria-pressed="false">Flagship</button>
+              <button type="button" class="filter-pill" data-quadrant="Q1" aria-pressed="false">Q1</button>
+              <button type="button" class="filter-pill" data-quadrant="Q2" aria-pressed="false">Q2</button>
+              <button type="button" class="filter-pill" data-quadrant="Q3" aria-pressed="false">Q3</button>
+            </div>
+          </header>
+          <div class="table-wrap">
+            <table id="hw-matrix-table" class="data-table data-table-matrix">
+              <thead>
+                <tr>
+                  <th>硬件平台</th>
+                  <th>有效精度</th>
+                  <th>Decode <span data-latex="\mathrm{AI} / I^*">AI / Ridge</span></th>
+                  <th>Decode 瓶颈</th>
+                  <th>Bwd SMEM</th>
+                  <th><span data-latex="B_{\max}">B_max</span></th>
+                  <th>约束通过</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="panel-card">
+          <header class="card-header">
+            <div>
+              <h2 class="card-title">方案 A (基准快照) vs 方案 B (当前实时) 并排对比</h2>
+              <p class="card-desc">点击顶部 "保存为基准 A/B 对比" 冻结方案 A, 然后修改参数或切换预设查看逐项 Delta</p>
+            </div>
+            <button type="button" id="btn-clear-snapshot" class="btn btn-ghost btn-xs hidden">清除基准 A</button>
+          </header>
+          <div id="ab-compare-container" class="ab-compare-container">
+            <div class="empty-state">
+              <p class="empty-state-title">尚未保存基准方案 A</p>
+              <p class="empty-state-desc">请点击顶部工具栏的 "保存为基准 A/B 对比" 按钮记录当前配置, 随后切换架构预设或调整维度参数即可查看差异对比.</p>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <footer class="app-footer">
+        <div class="footer-left">
+          <span class="offline-dot" aria-hidden="true"></span>
+          <span>100% 本地离线计算引擎 (Zero External CDN)</span>
+        </div>
+        <div class="footer-right">
+          <span>单位约定: KiB / MiB / GiB = <span data-latex="2^{10}">2^10</span> 进制 | GB / TB = <span data-latex="10^9 / 10^{12}">10^9 / 10^12</span> 进制 | <span data-latex="1\,\mathrm{MAC} = 2\,\mathrm{FLOPs}">1 MAC = 2 FLOPs</span></span>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Large Constraint Deep-Dive Modal Inspector -->
+  <div id="constraint-detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-constraint-title" aria-hidden="true">
+    <div class="modal-dialog">
+      <header class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-kicker">Constraint Deep-Dive Inspector</span>
+          <h2 id="modal-constraint-title" class="modal-title">硬件约束详细检视</h2>
+        </div>
+        <div class="modal-header-actions">
+          <div class="modal-stepper" role="group" aria-label="切换上下一条硬件约束">
+            <button type="button" id="btn-modal-prev" class="btn btn-ghost btn-xs" title="上一条约束">&lt;- 上一项</button>
+            <button type="button" id="btn-modal-next" class="btn btn-ghost btn-xs" title="下一条约束">下一项 -&gt;</button>
+          </div>
+          <button type="button" id="btn-modal-close" class="icon-btn" aria-label="关闭约束详情窗口" title="关闭 (ESC)">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </header>
+      <div id="modal-constraint-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Floating Interactive SVG Tooltip -->
+  <div id="svg-tooltip" class="svg-tooltip" role="tooltip" aria-hidden="true"></div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Classic Offline Scripts (No ES Modules for file:// compatibility) -->
+  <script defer src="vendor/katex/katex.min.js"></script>
+  <script defer src="js/latex.js"></script>
+  <script defer src="js/presets.js"></script>
+  <script defer src="js/engine.js"></script>
+  <script defer src="js/charts.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>
