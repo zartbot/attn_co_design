@@ -681,6 +681,7 @@
                 <option value="ring_splitkv" selected>Ring (Prefill) + Split-KV (Decode)</option>
                 <option value="magisparse">MagiSparse (稀疏块按需拉取)</option>
                 <option value="ulysses">Ulysses All-to-All (Head 切分)</option>
+                <option value="usp">USP 2D 混合 (Ulysses x Ring)</option>
               </select>
             </div>
 
@@ -728,6 +729,101 @@
               <div class="ssd-res-bar" aria-hidden="true"></div>
               <div class="ssd-res-legend"></div>
             </div>
+
+            <details id="group-train-comm" class="sub-param-group">
+              <summary class="sub-param-summary">
+                <span class="sub-param-title">训练并行 / PD 分离与 Scale-Out RDMA (9 项进阶)</span>
+                <span class="group-chevron" aria-hidden="true"></span>
+              </summary>
+              <div class="sub-param-body">
+                <div class="field-row">
+                  <label for="inp-workload-mode" class="field-label">工作负载评估模式</label>
+                  <select id="inp-workload-mode" class="select-control">
+                    <option value="inference" selected>默认推理 (Inference)</option>
+                    <option value="training">训练并行 (Training)</option>
+                    <option value="both">训推联合 (Both)</option>
+                  </select>
+                </div>
+
+                <div class="field-grid-2">
+                  <div class="field-block">
+                    <label for="inp-train-tp" class="field-label">训练 <span data-latex="\mathrm{TP}">TP</span></label>
+                    <select id="inp-train-tp" class="select-control">
+                      <option value="1" selected>1</option>
+                      <option value="2">2</option>
+                      <option value="4">4</option>
+                      <option value="8">8</option>
+                      <option value="16">16</option>
+                    </select>
+                  </div>
+
+                  <div class="field-block">
+                    <label for="inp-train-cp" class="field-label">训练 <span data-latex="\mathrm{CP}">CP</span></label>
+                    <select id="inp-train-cp" class="select-control">
+                      <option value="1" selected>1</option>
+                      <option value="2">2</option>
+                      <option value="4">4</option>
+                      <option value="8">8</option>
+                      <option value="16">16</option>
+                      <option value="32">32</option>
+                      <option value="64">64</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="field-row">
+                  <label for="inp-train-cp-scheme" class="field-label">训练 <span data-latex="\mathrm{CP}">CP</span> 通信协议</label>
+                  <select id="inp-train-cp-scheme" class="select-control">
+                    <option value="zigzag_ring" selected>ZigZag Ring (因果负载均衡)</option>
+                    <option value="ring">Naive Ring (标准环 P2P)</option>
+                    <option value="ulysses">Ulysses All-to-All (Head 切分)</option>
+                    <option value="usp">USP 2D 混合 (Ulysses x Ring)</option>
+                    <option value="sparse_dispatch">MagiSparse Dispatch-Combine</option>
+                    <option value="topk_union">TopK-Union (块并集拉取)</option>
+                  </select>
+                </div>
+
+                <div class="field-grid-2">
+                  <div class="field-block">
+                    <label for="inp-train-usp-u" class="field-label">USP <span data-latex="\mathrm{CP}_u">CP_u</span></label>
+                    <select id="inp-train-usp-u" class="select-control">
+                      <option value="1" selected>1 (自动)</option>
+                      <option value="2">2</option>
+                      <option value="4">4</option>
+                      <option value="8">8</option>
+                    </select>
+                  </div>
+
+                  <div class="field-block">
+                    <div class="field-label-row">
+                      <label for="inp-scaleout-bw" class="field-label">RDMA 单向带宽</label>
+                      <span class="field-unit">GB/s (0=自动)</span>
+                    </div>
+                    <input type="number" id="inp-scaleout-bw" class="num-input" min="0" max="1600" step="12.5" value="0">
+                  </div>
+                </div>
+
+                <div class="toggle-list">
+                  <label class="toggle-item" for="inp-train-sp">
+                    <input type="checkbox" id="inp-train-sp" checked>
+                    <span class="toggle-switch" aria-hidden="true"></span>
+                    <span class="toggle-text">Megatron SP (AG+RS)</span>
+                  </label>
+
+                  <label class="toggle-item" for="inp-dp-attn">
+                    <input type="checkbox" id="inp-dp-attn">
+                    <span class="toggle-switch" aria-hidden="true"></span>
+                    <span class="toggle-text">推理 DP-Attention (零 TP 通信)</span>
+                  </label>
+
+                  <label class="toggle-item" for="inp-pd-disagg">
+                    <input type="checkbox" id="inp-pd-disagg">
+                    <span class="toggle-switch" aria-hidden="true"></span>
+                    <span class="toggle-text">开启 PD 分离 KV 传输约束</span>
+                  </label>
+                </div>
+              </div>
+            </details>
           </div>
         </details>
 
@@ -827,6 +923,24 @@
                 <span class="field-unit">GB/s</span>
               </div>
               <input type="number" id="hw-nvlink" class="num-input" min="0" max="10000" step="10" value="400">
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-scaleout-gbs" class="field-label">Scale-Out RDMA 带宽</label>
+                  <span class="field-unit">GB/s</span>
+                </div>
+                <input type="number" id="hw-scaleout-gbs" class="num-input" min="1" max="1600" step="0.5" value="50">
+              </div>
+
+              <div class="field-block">
+                <div class="field-label-row">
+                  <label for="hw-su-domain" class="field-label">Scale-Up 域卡数</label>
+                  <span class="field-unit">GPUs</span>
+                </div>
+                <input type="number" id="hw-su-domain" class="num-input" min="1" max="576" step="1" value="8">
+              </div>
             </div>
 
             <div class="field-grid-3">
@@ -962,7 +1076,7 @@
         </button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-parallel" data-tab="tab-parallel">
           <span class="tab-num">5</span>
-          <span>推理并行 TP/CP</span>
+          <span>并行与通信 TP/CP</span>
         </button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-matrix" data-tab="tab-matrix">
           <span class="tab-num">6</span>
@@ -1119,6 +1233,7 @@
       <!-- Tab 3: Training Backward Operator Deep Analysis -->
       <section id="tab-backward" class="tab-panel" role="tabpanel" aria-label="训练反向 Bwd 算子深度分析">
         <div id="bwd-kpi-row" class="bwd-kpi-row"></div>
+        <div id="bwd-parallel-bridge" class="bwd-parallel-bridge" aria-live="polite"></div>
 
         <div class="formula-strip" aria-label="训练反向核心物理公式">
           <span class="formula-strip-kicker">Core Equations</span>
@@ -1193,128 +1308,230 @@
         </article>
       </section>
 
-      <!-- Tab 5: Inference TP/CP Parallelism & Scale-Up vs PCIe-Only -->
-      <section id="tab-parallel" class="tab-panel" role="tabpanel" aria-label="推理并行 TP/CP 与 Scale-Up 互联分析">
-        <!-- Synchronized Parallelism Control Bar -->
-        <div id="parallel-control-bar" class="parallel-control-bar" aria-label="推理并行与互联快捷控制台">
-          <div class="par-ctrl-group">
-            <span class="par-ctrl-label"><span data-latex="\mathrm{TP}">TP</span> 张量并行</span>
-            <div id="par-tp-pills" class="pill-group" role="group" aria-label="张量并行度 TP">
-              <button type="button" class="pill-btn active" data-tp="1" aria-pressed="true">1</button>
-              <button type="button" class="pill-btn" data-tp="2" aria-pressed="false">2</button>
-              <button type="button" class="pill-btn" data-tp="4" aria-pressed="false">4</button>
-              <button type="button" class="pill-btn" data-tp="8" aria-pressed="false">8</button>
-            </div>
+      <!-- Tab 5: Inference / Training Parallelism, PD Disaggregation & 6 Communication Walls -->
+      <section id="tab-parallel" class="tab-panel" role="tabpanel" aria-label="并行与通信 TP/CP, 训练并行与 PD 分离分析">
+        <!-- 3-Lens Workbench Switcher & 6-Wall Summary Pill -->
+        <div id="par-lens-bar" class="par-lens-bar" role="region" aria-label="并行与通信视角切换">
+          <div class="par-lens-group" role="tablist" aria-label="并行工作台视角">
+            <button type="button" class="par-lens-btn active" role="tab" aria-selected="true" data-par-lens="inference">推理并行 (TP/CP/DP-Attn)</button>
+            <button type="button" class="par-lens-btn" role="tab" aria-selected="false" data-par-lens="training">训练并行 (TP+SP/Ring/USP/Sparse)</button>
+            <button type="button" class="par-lens-btn" role="tab" aria-selected="false" data-par-lens="pd_comm">PD 分离与 6 大通信约束墙</button>
           </div>
-
-          <div class="par-ctrl-group">
-            <span class="par-ctrl-label"><span data-latex="\mathrm{CP}">CP</span> 上下文并行</span>
-            <div id="par-cp-pills" class="pill-group" role="group" aria-label="上下文并行度 CP">
-              <button type="button" class="pill-btn active" data-cp="1" aria-pressed="true">1</button>
-              <button type="button" class="pill-btn" data-cp="2" aria-pressed="false">2</button>
-              <button type="button" class="pill-btn" data-cp="4" aria-pressed="false">4</button>
-              <button type="button" class="pill-btn" data-cp="8" aria-pressed="false">8</button>
-            </div>
-          </div>
-
-          <div class="par-ctrl-group">
-            <span class="par-ctrl-label"><span data-latex="\mathrm{CP}">CP</span> 协议</span>
-            <div id="par-scheme-pills" class="pill-group" role="group" aria-label="CP 通信协议">
-              <button type="button" class="pill-btn active" data-scheme="ring_splitkv" aria-pressed="true" title="Prefill Ring Pass-KV + Decode Split-KV/Helix">Ring / Split-KV</button>
-              <button type="button" class="pill-btn" data-scheme="magisparse" aria-pressed="false" title="稀疏按需 Top-k 块拉取">MagiSparse</button>
-              <button type="button" class="pill-btn" data-scheme="ulysses" aria-pressed="false" title="Head 维度 All-to-All">Ulysses</button>
-            </div>
-          </div>
-
-          <div class="par-ctrl-group">
-            <span class="par-ctrl-label">互联模式</span>
-            <div id="par-scaleup-pills" class="pill-group" role="group" aria-label="Scale-Up 互联仿真模式">
-              <button type="button" class="pill-btn active" data-scaleup="auto" aria-pressed="true">硬件默认</button>
-              <button type="button" class="pill-btn" data-scaleup="force_on" aria-pressed="false">强制 Scale-Up</button>
-              <button type="button" class="pill-btn" data-scaleup="force_off" aria-pressed="false">强制 PCIe-Only</button>
-            </div>
-          </div>
-
-          <div class="par-ctrl-group par-ctrl-presets">
-            <span class="par-ctrl-label">快捷场景</span>
-            <div id="par-quick-presets" class="pill-group" role="group" aria-label="常用多卡并行组合">
-              <button type="button" class="pill-btn" data-preset-tp="1" data-preset-cp="1">1x</button>
-              <button type="button" class="pill-btn" data-preset-tp="8" data-preset-cp="1">TP=8</button>
-              <button type="button" class="pill-btn" data-preset-tp="1" data-preset-cp="8">CP=8</button>
-              <button type="button" class="pill-btn" data-preset-tp="2" data-preset-cp="4">TP2xCP4</button>
-              <button type="button" class="pill-btn" data-preset-tp="4" data-preset-cp="2">TP4xCP2</button>
-            </div>
-            <span id="par-world-pill" class="badge status-info">P = 1 卡</span>
-          </div>
+          <div id="par-comm-wall-summary" class="par-comm-wall-summary" aria-live="polite"></div>
         </div>
 
-        <!-- Active Link & Parallelism Verdict Banner -->
-        <div id="parallel-verdict-banner" class="status-banner parallel-verdict-banner" aria-live="polite">
-          <div class="banner-main">
-            <span class="banner-kicker">Inference Parallelism &amp; Scale-Up Link</span>
-            <span class="banner-text">正在初始化 TP / CP 与 Scale-Up / PCIe-Only 并行约束分析...</span>
+        <!-- Lens 1: Inference Parallelism (Default Visible) -->
+        <div id="par-lens-inference" class="par-lens-pane">
+          <!-- Synchronized Parallelism Control Bar -->
+          <div id="parallel-control-bar" class="parallel-control-bar" aria-label="推理并行与互联快捷控制台">
+            <div class="par-ctrl-group">
+              <span class="par-ctrl-label"><span data-latex="\mathrm{TP}">TP</span> 张量并行</span>
+              <div id="par-tp-pills" class="pill-group" role="group" aria-label="张量并行度 TP">
+                <button type="button" class="pill-btn active" data-tp="1" aria-pressed="true">1</button>
+                <button type="button" class="pill-btn" data-tp="2" aria-pressed="false">2</button>
+                <button type="button" class="pill-btn" data-tp="4" aria-pressed="false">4</button>
+                <button type="button" class="pill-btn" data-tp="8" aria-pressed="false">8</button>
+              </div>
+            </div>
+
+            <div class="par-ctrl-group">
+              <span class="par-ctrl-label"><span data-latex="\mathrm{CP}">CP</span> 上下文并行</span>
+              <div id="par-cp-pills" class="pill-group" role="group" aria-label="上下文并行度 CP">
+                <button type="button" class="pill-btn active" data-cp="1" aria-pressed="true">1</button>
+                <button type="button" class="pill-btn" data-cp="2" aria-pressed="false">2</button>
+                <button type="button" class="pill-btn" data-cp="4" aria-pressed="false">4</button>
+                <button type="button" class="pill-btn" data-cp="8" aria-pressed="false">8</button>
+              </div>
+            </div>
+
+            <div class="par-ctrl-group">
+              <span class="par-ctrl-label"><span data-latex="\mathrm{CP}">CP</span> 协议</span>
+              <div id="par-scheme-pills" class="pill-group" role="group" aria-label="CP 通信协议">
+                <button type="button" class="pill-btn active" data-scheme="ring_splitkv" data-par-scheme="ring_splitkv" aria-pressed="true" title="Prefill Ring Pass-KV + Decode Split-KV/Helix">Ring / Split-KV</button>
+                <button type="button" class="pill-btn" data-scheme="magisparse" data-par-scheme="magisparse" aria-pressed="false" title="稀疏按需 Top-k 块拉取">MagiSparse</button>
+                <button type="button" class="pill-btn" data-scheme="ulysses" data-par-scheme="ulysses" aria-pressed="false" title="Head 维度 All-to-All">Ulysses</button>
+                <button type="button" class="pill-btn" data-scheme="usp" data-par-scheme="usp" aria-pressed="false" title="2D 混合并行 (Ulysses x Ring)">USP</button>
+              </div>
+            </div>
+
+            <div class="par-ctrl-group">
+              <span class="par-ctrl-label">互联模式</span>
+              <div id="par-scaleup-pills" class="pill-group" role="group" aria-label="Scale-Up 互联仿真模式">
+                <button type="button" class="pill-btn active" data-scaleup="auto" aria-pressed="true">硬件默认</button>
+                <button type="button" class="pill-btn" data-scaleup="force_on" aria-pressed="false">强制 Scale-Up</button>
+                <button type="button" class="pill-btn" data-scaleup="force_off" aria-pressed="false">强制 PCIe-Only</button>
+              </div>
+            </div>
+
+            <div class="par-ctrl-group">
+              <button type="button" id="btn-dp-attn-toggle" class="par-pill-btn" aria-pressed="false" title="切换推理 DP-Attention 模式 (零 Attention TP 通信, 1x KV)">DP-Attn: 关</button>
+            </div>
+
+            <div class="par-ctrl-group par-ctrl-presets">
+              <span class="par-ctrl-label">快捷场景</span>
+              <div id="par-quick-presets" class="pill-group" role="group" aria-label="常用多卡并行组合">
+                <button type="button" class="pill-btn" data-preset-tp="1" data-preset-cp="1">1x</button>
+                <button type="button" class="pill-btn" data-preset-tp="8" data-preset-cp="1">TP=8</button>
+                <button type="button" class="pill-btn" data-preset-tp="1" data-preset-cp="8">CP=8</button>
+                <button type="button" class="pill-btn" data-preset-tp="2" data-preset-cp="4">TP2xCP4</button>
+                <button type="button" class="pill-btn" data-preset-tp="4" data-preset-cp="2">TP4xCP2</button>
+              </div>
+              <span id="par-world-pill" class="badge status-info">P = 1 卡</span>
+            </div>
           </div>
+
+          <!-- Active Link & Parallelism Verdict Banner -->
+          <div id="parallel-verdict-banner" class="status-banner parallel-verdict-banner" aria-live="polite">
+            <div class="banner-main">
+              <span class="banner-kicker">Inference Parallelism &amp; Scale-Up Link</span>
+              <span class="banner-text">正在初始化 TP / CP 与 Scale-Up / PCIe-Only 并行约束分析...</span>
+            </div>
+          </div>
+
+          <div class="formula-strip" aria-label="推理并行通信核心公式">
+            <span class="formula-strip-kicker">Core Equations</span>
+            <span id="formula-strip-parallel-dup" class="formula-strip-item" data-latex="\mathrm{dup}_{\mathrm{KV}} = \frac{\mathrm{TP}\cdot\lceil H_{\mathrm{kv}} / \mathrm{TP} \rceil}{H_{\mathrm{kv}}}">dup_KV = TP * ceil(H_kv / TP) / H_kv</span>
+            <span class="formula-strip-item" data-latex="G_{\mathrm{loc}} = \frac{\lceil H_q / \mathrm{TP} \rceil}{\max(1,\, \lceil H_{\mathrm{kv}} / \mathrm{TP} \rceil)}">G_loc = ceil(H_q/TP) / ceil(H_kv/TP)</span>
+            <span class="formula-strip-item" data-latex="T_{\mathrm{comm}} = \alpha + \frac{V}{\beta_{\mathrm{eff}}}">T_comm = alpha + V / beta_eff</span>
+            <span id="formula-strip-parallel-hide" class="formula-strip-item" data-latex="R_{\mathrm{hide,step}} = \min_{j}\frac{c_j}{d_j}">R_hide,step = min_j (c_j / d_j)</span>
+          </div>
+
+          <!-- Side-by-Side Scale-Up vs PCIe-Only Resource Constraint Cards -->
+          <div id="parallel-compare-grid" class="parallel-compare-grid">
+            <article id="parallel-card-scaleup" class="panel-card parallel-compare-card parallel-card-scaleup" aria-label="有 Scale-Up 互联资源约束"></article>
+            <article id="parallel-card-pcie" class="panel-card parallel-compare-card parallel-card-pcie" aria-label="无 Scale-Up PCIe-Only 资源约束"></article>
+          </div>
+
+          <!-- Strategy Feasibility Matrix -->
+          <article class="panel-card">
+            <header class="card-header">
+              <div>
+                <h2 class="card-title">推理并行策略可行性矩阵 (Single / TP / CP / TPxCP x Scale-Up / PCIe-Only)</h2>
+                <p class="card-desc">对比各策略在有/无 Scale-Up 互联下的 KV 复制, MMA 塌缩, 通信占比与净加速比, 点击任意行直接应用该并行方案</p>
+              </div>
+              <div id="parallel-matrix-filter" class="filter-pills" role="group" aria-label="按互联模式筛选并行策略">
+                <button type="button" class="filter-pill active" data-par-filter="all" aria-pressed="true">全部</button>
+                <button type="button" class="filter-pill" data-par-filter="scaleup" aria-pressed="false">有 Scale-Up</button>
+                <button type="button" class="filter-pill" data-par-filter="pcie" aria-pressed="false">无 Scale-Up (PCIe-Only)</button>
+              </div>
+            </header>
+            <div class="table-wrap">
+              <table id="parallel-strategy-table" class="data-table data-table-matrix">
+                <thead>
+                  <tr>
+                    <th>并行策略与互联</th>
+                    <th>单卡 KV / 复制</th>
+                    <th><span data-latex="G_{\mathrm{loc}}">G_local</span> &amp; MMA</th>
+                    <th>Prefill <span data-latex="R_{\mathrm{hide}}">R_hide</span></th>
+                    <th>Decode 通信占比</th>
+                    <th>Decode 净加速</th>
+                    <th>盈亏平衡 <span data-latex="N^*">N*</span></th>
+                    <th>可行性判定</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
         </div>
 
-        <div class="formula-strip" aria-label="推理并行通信核心公式">
-          <span class="formula-strip-kicker">Core Equations</span>
-          <span id="formula-strip-parallel-dup" class="formula-strip-item" data-latex="\mathrm{dup}_{\mathrm{KV}} = \frac{\mathrm{TP}\cdot\lceil H_{\mathrm{kv}} / \mathrm{TP} \rceil}{H_{\mathrm{kv}}}">dup_KV = TP * ceil(H_kv / TP) / H_kv</span>
-          <span class="formula-strip-item" data-latex="G_{\mathrm{loc}} = \frac{\lceil H_q / \mathrm{TP} \rceil}{\max(1,\, \lceil H_{\mathrm{kv}} / \mathrm{TP} \rceil)}">G_loc = ceil(H_q/TP) / ceil(H_kv/TP)</span>
-          <span class="formula-strip-item" data-latex="T_{\mathrm{comm}} = \alpha + \frac{V}{\beta_{\mathrm{eff}}}">T_comm = alpha + V / beta_eff</span>
-          <span id="formula-strip-parallel-hide" class="formula-strip-item" data-latex="R_{\mathrm{hide,step}} = \min_{j}\frac{c_j}{d_j}">R_hide,step = min_j (c_j / d_j)</span>
+        <!-- Lens 2: Training Parallelism (TP+SP / Ring / ZigZag / Ulysses / USP / Sparse CP) -->
+        <div id="par-lens-training" class="par-lens-pane hidden">
+          <div id="train-parallel-bar" class="parallel-control-bar train-parallel-bar" aria-label="训练并行快捷控制台">
+            <div class="par-ctrl-group">
+              <span class="par-ctrl-label">训练 <span data-latex="\mathrm{TP}">TP</span></span>
+              <div class="pill-group" role="group" aria-label="训练张量并行度 TP">
+                <button type="button" class="pill-btn par-pill-btn active" data-train-tp="1" aria-pressed="true">1</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-tp="2" aria-pressed="false">2</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-tp="4" aria-pressed="false">4</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-tp="8" aria-pressed="false">8</button>
+              </div>
+            </div>
+
+            <div class="par-ctrl-group">
+              <span class="par-ctrl-label">训练 <span data-latex="\mathrm{CP}">CP</span></span>
+              <div class="pill-group" role="group" aria-label="训练上下文并行度 CP">
+                <button type="button" class="pill-btn par-pill-btn active" data-train-cp="1" aria-pressed="true">1</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-cp="2" aria-pressed="false">2</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-cp="4" aria-pressed="false">4</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-cp="8" aria-pressed="false">8</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-cp="16" aria-pressed="false">16</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-cp="32" aria-pressed="false">32</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-cp="64" aria-pressed="false">64</button>
+              </div>
+            </div>
+
+            <div class="par-ctrl-group">
+              <span class="par-ctrl-label"><span data-latex="\mathrm{CP}">CP</span> 协议</span>
+              <div class="pill-group" role="group" aria-label="训练 CP 通信协议">
+                <button type="button" class="pill-btn par-pill-btn active" data-train-scheme="zigzag_ring" aria-pressed="true">ZigZag Ring</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-scheme="ring" aria-pressed="false">Ring</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-scheme="ulysses" aria-pressed="false">Ulysses</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-scheme="usp" aria-pressed="false">USP</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-scheme="sparse_dispatch" aria-pressed="false">MagiSparse</button>
+                <button type="button" class="pill-btn par-pill-btn" data-train-scheme="topk_union" aria-pressed="false">TopK-Union</button>
+              </div>
+            </div>
+
+            <div class="par-ctrl-group">
+              <button type="button" id="btn-train-sp-toggle" class="par-pill-btn active" aria-pressed="true" title="切换 Megatron Sequence Parallelism (AG+RS)">SP: 开</button>
+            </div>
+          </div>
+
+          <div id="train-verdict-banner" class="status-banner verdict-banner" aria-live="polite"></div>
+
+          <div id="train-fabric-grid" class="train-fabric-grid">
+            <div id="train-card-scaleup" class="parallel-compare-card train-card-scaleup" aria-label="训练并行 Scale-Up 域内评估"></div>
+            <div id="train-card-scaleout" class="parallel-compare-card train-card-scaleout" aria-label="训练并行 Scale-Out RDMA 评估"></div>
+            <div id="train-card-pcie" class="parallel-compare-card train-card-pcie" aria-label="训练并行 PCIe-Only 评估"></div>
+          </div>
+
+          <article class="panel-card">
+            <header class="card-header">
+              <div>
+                <h2 class="card-title">训练并行策略可行性矩阵 (TP+SP / Ring / ZigZag / Ulysses / USP / Sparse CP)</h2>
+                <p class="card-desc">对比各训练并行方案在 Scale-Up 域内与跨节点 Scale-Out RDMA 下的通信占比, <span data-latex="R_{\mathrm{hide}}">R_hide</span> 与缩放效率, 点击任意行应用策略</p>
+              </div>
+            </header>
+            <div class="table-wrap">
+              <table id="train-strategy-table" class="data-table data-table-matrix">
+                <thead>
+                  <tr>
+                    <th>训练策略</th>
+                    <th>Scale-Up (域内)</th>
+                    <th>Scale-Out (RDMA)</th>
+                    <th>通信占比 / <span data-latex="R_{\mathrm{hide}}">R_hide</span></th>
+                    <th>缩放效率</th>
+                    <th>裁决</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
         </div>
 
-        <!-- Side-by-Side Scale-Up vs PCIe-Only Resource Constraint Cards -->
-        <div id="parallel-compare-grid" class="parallel-compare-grid">
-          <article id="parallel-card-scaleup" class="panel-card parallel-compare-card parallel-card-scaleup" aria-label="有 Scale-Up 互联资源约束"></article>
-          <article id="parallel-card-pcie" class="panel-card parallel-compare-card parallel-card-pcie" aria-label="无 Scale-Up PCIe-Only 资源约束"></article>
+        <!-- Lens 3: PD Disaggregation & 6 Communication Constraints -->
+        <div id="par-lens-pd-comm" class="par-lens-pane hidden">
+          <div id="pd-disagg-panel" class="pd-disagg-panel" aria-live="polite"></div>
+          <div id="comm-constraints-grid" class="comm-constraints-grid" aria-live="polite"></div>
         </div>
 
-        <!-- TP/CP Scaling & Comm-Breakdown Interactive SVG Chart -->
+        <!-- Shared TP/CP, Training Fwd+Bwd & PD KV-Transfer Interactive SVG Chart -->
         <article class="panel-card">
           <header class="card-header">
             <div>
-              <h2 class="card-title"><span data-latex="\mathrm{TP} / \mathrm{CP}">TP / CP</span> 并行通信拆解与 <span data-latex="4\mathrm{K} \to 2\mathrm{M}">4K-2M</span> 盈亏平衡扩展</h2>
-              <p class="card-desc">左图拆解本地算力/访存与互联通信延迟 (<span data-latex="\alpha + \beta">alpha + beta</span>) 并对照 1x 单卡基线, 右图扫描净加速比与盈亏平衡上下文 <span data-latex="N^*">N*</span></p>
+              <h2 class="card-title"><span data-latex="\mathrm{TP} / \mathrm{CP}">TP / CP</span> 并行通信拆解, 训练扩展与 <span data-latex="4\mathrm{K} \to 2\mathrm{M}">4K-2M</span> PD 传输</h2>
+              <p class="card-desc">左图拆解推理/训练本地算力与互联通信延迟 (<span data-latex="\alpha + \beta">alpha + beta</span>) 或 PD KV 传输耗时, 右图扫描 <span data-latex="4\mathrm{K} \to 2\mathrm{M}">4K-2M</span> 净加速与盈亏平衡点 <span data-latex="N^*">N*</span></p>
             </div>
             <div id="parallel-chart-mode" class="segmented-control" role="group" aria-label="并行图表阶段切换">
-              <button type="button" class="seg-btn active" data-par-chart="decode" aria-pressed="true">Decode 延迟与盈亏平衡</button>
-              <button type="button" class="seg-btn" data-par-chart="prefill" aria-pressed="false">Prefill 掩盖与加速</button>
+              <button type="button" class="seg-btn chart-mode-btn active" data-par-chart="decode" data-par-mode="decode" aria-pressed="true">Decode 延迟与盈亏平衡</button>
+              <button type="button" class="seg-btn chart-mode-btn" data-par-chart="prefill" data-par-mode="prefill" aria-pressed="false">Prefill 掩盖与加速</button>
+              <button type="button" class="seg-btn chart-mode-btn" data-par-chart="train_bwd" data-par-mode="train_bwd" aria-pressed="false">训练 Fwd+Bwd 并行</button>
+              <button type="button" class="seg-btn chart-mode-btn" data-par-chart="pd_disagg" data-par-mode="pd_disagg" aria-pressed="false">PD KV 传输</button>
             </div>
           </header>
           <div id="chart-parallel-scaling" class="chart-host chart-host-tall"></div>
-        </article>
-
-        <!-- Strategy Feasibility Matrix -->
-        <article class="panel-card">
-          <header class="card-header">
-            <div>
-              <h2 class="card-title">推理并行策略可行性矩阵 (Single / TP / CP / TPxCP x Scale-Up / PCIe-Only)</h2>
-              <p class="card-desc">对比各策略在有/无 Scale-Up 互联下的 KV 复制, MMA 塌缩, 通信占比与净加速比, 点击任意行直接应用该并行方案</p>
-            </div>
-            <div id="parallel-matrix-filter" class="filter-pills" role="group" aria-label="按互联模式筛选并行策略">
-              <button type="button" class="filter-pill active" data-par-filter="all" aria-pressed="true">全部</button>
-              <button type="button" class="filter-pill" data-par-filter="scaleup" aria-pressed="false">有 Scale-Up</button>
-              <button type="button" class="filter-pill" data-par-filter="pcie" aria-pressed="false">无 Scale-Up (PCIe-Only)</button>
-            </div>
-          </header>
-          <div class="table-wrap">
-            <table id="parallel-strategy-table" class="data-table data-table-matrix">
-              <thead>
-                <tr>
-                  <th>并行策略与互联</th>
-                  <th>单卡 KV / 复制</th>
-                  <th><span data-latex="G_{\mathrm{loc}}">G_local</span> &amp; MMA</th>
-                  <th>Prefill <span data-latex="R_{\mathrm{hide}}">R_hide</span></th>
-                  <th>Decode 通信占比</th>
-                  <th>Decode 净加速</th>
-                  <th>盈亏平衡 <span data-latex="N^*">N*</span></th>
-                  <th>可行性判定</th>
-                </tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
         </article>
       </section>
 

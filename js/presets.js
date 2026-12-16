@@ -44,6 +44,10 @@
       scale_up_proto: 'NVLink 6 (NVL72)',
       scale_up_lat_us: 1.5,
       pcie_lat_us: 10.0,
+      scale_up_domain_size: 72,
+      scale_out_gbs: 100,
+      scale_out_lat_us: 3.5,
+      scale_out_proto: 'IB XDR 800G',
       envelope_note: '328K 扩容 SMEM + 288K TMEM (2-CTA 656K/576K) 首破 1-CTA Sep-KV 墙; FP32 EX2 17.1 TExp/s 使 FP8/FP4 仍受 1024/2048 SFU 墙约束 (另备 34.2 TExp/s FP16 EX2 与 TE 压缩)'
     },
     {
@@ -81,6 +85,10 @@
       scale_up_proto: 'NVLink 6 (NVL8)',
       scale_up_lat_us: 1.5,
       pcie_lat_us: 10.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 100,
+      scale_out_lat_us: 3.5,
+      scale_out_proto: 'IB XDR 800G',
       envelope_note: '同 sm_107 328K SMEM + 288K TMEM (2-CTA 656K/576K) 片上包络; 16.25 TB/s HBM4 推高 FP8/FP4 脊点至 1000/2077, 8 卡 NVL8 域 + PCIe6 x86 宿主机'
     },
     {
@@ -118,6 +126,10 @@
       scale_up_proto: 'NVLink 5 (NVL72)',
       scale_up_lat_us: 2.0,
       pcie_lat_us: 10.0,
+      scale_up_domain_size: 72,
+      scale_out_gbs: 100,
+      scale_out_lat_us: 3.5,
+      scale_out_proto: 'IB XDR 800G',
       envelope_note: '1400W 满频 2x SFU (11.9 TExp/s) 彻底解除 FP8 指数墙 (下界 240); 15 PF NVFP4 脊点 1875 与下界 720, 需 2-CTA (456K/512K) 支撑宽头与 72 卡低延迟 CP/EP'
     },
     {
@@ -155,6 +167,10 @@
       scale_up_proto: 'NVLink 5',
       scale_up_lat_us: 2.0,
       pcie_lat_us: 10.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 100,
+      scale_out_lat_us: 3.5,
+      scale_out_proto: 'IB XDR 800G',
       envelope_note: '2x SFU (10.7 TExp/s) 解除 FP8 指数墙; 15 PF NVFP4 推高下界至 800, 需 2-CTA (456K SMEM + 512K TMEM) 解锁 (512,448) 宽头'
     },
     {
@@ -192,6 +208,10 @@
       scale_up_proto: 'NVLink 5 (NVL72)',
       scale_up_lat_us: 2.0,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 72,
+      scale_out_gbs: 100,
+      scale_out_lat_us: 3.5,
+      scale_out_proto: 'IB NDR 800G',
       envelope_note: '1200W 液冷 72 卡 NVLink 5 域 + TMEM 256K + 2-CTA 456K; 单倍 SFU (5.5 TExp/s) 令 FP8/FP4 仍受 512/1024 指数墙约束, 需 FA4 多项式 exp2 模拟与宽头摊薄'
     },
     {
@@ -229,6 +249,10 @@
       scale_up_proto: 'NVLink 5',
       scale_up_lat_us: 2.0,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 100,
+      scale_out_lat_us: 3.5,
+      scale_out_proto: 'IB NDR 800G',
       envelope_note: 'TMEM 256K 根治 RF 溢出, 2-CTA 扩 SMEM 至 456K; SFU 仅 5.0 TExp/s 需 FA4 多项式 exp2 模拟与条件重缩放'
     },
     {
@@ -266,6 +290,10 @@
       scale_up_proto: 'Infinity Fabric 4',
       scale_up_lat_us: 2.5,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 100,
+      scale_out_lat_us: 5.0,
+      scale_out_proto: 'RoCEv2 800G',
       envelope_note: 'CDNA 4 升级 160K LDS + 512K RF + 2x v_exp SFU, MXFP4 下 MSA2 仍达 87.5% SFU 且零 RF 溢出'
     },
     {
@@ -303,6 +331,10 @@
       scale_up_proto: 'NVLink 4',
       scale_up_lat_us: 2.5,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 50,
+      scale_out_lat_us: 5.0,
+      scale_out_proto: 'IB NDR 400G',
       envelope_note: 'Hopper FA3 (WGMMA+TMA), 228K SMEM 1-CTA 下 Sep-KV FP8 空集, Shared-KV 4481 窄楔为帕累托甜点'
     },
     {
@@ -340,6 +372,10 @@
       scale_up_proto: 'Infinity Fabric 3',
       scale_up_lat_us: 3.0,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 50,
+      scale_out_lat_us: 5.0,
+      scale_out_proto: 'RoCEv2 400G',
       envelope_note: '512K RF 杜绝寄存器溢出, 但 64K LDS 极紧 (Tile 需缩至 64x32 SB 或 32x32), v_exp 比率优于 Hopper'
     },
     {
@@ -377,6 +413,10 @@
       scale_up_proto: 'NVLink 4 (400G)',
       scale_up_lat_us: 2.8,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 50,
+      scale_out_lat_us: 5.0,
+      scale_out_proto: 'IB NDR 400G',
       envelope_note: 'Hopper FA3 参考基线, 228K SMEM 1-CTA Sep-KV FP8 空集, MSA2 (256,192) 为 4481 窄楔唯一全档甜点'
     },
     {
@@ -414,6 +454,10 @@
       scale_up_proto: 'NVLink 4',
       scale_up_lat_us: 2.5,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 50,
+      scale_out_lat_us: 5.0,
+      scale_out_proto: 'IB NDR 400G',
       envelope_note: '同 H800 硅片包络 (228K SMEM, FP8 SFU 下界 512), 900 GB/s NVLink 4 支撑高带宽 CP/TP'
     },
     {
@@ -451,6 +495,10 @@
       scale_up_proto: 'HCCS',
       scale_up_lat_us: 2.5,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 50,
+      scale_out_lat_us: 5.0,
+      scale_out_proto: 'RoCEv2 400G',
       envelope_note: '256K UB/L1 + 低拐点 (FP8 250) + 低 SFU 下界 (256), Sep-KV 非空集, MSA2 6 绿 1 黄 (C6 Prefill 索引占比 69.7% 提示, Decode 零停顿)'
     },
     {
@@ -488,6 +536,10 @@
       scale_up_proto: 'NVLink 4',
       scale_up_lat_us: 2.5,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 50,
+      scale_out_lat_us: 5.0,
+      scale_out_proto: 'IB NDR 400G',
       envelope_note: '极低算力拐点 (37/74) 易撞算力顶棚, 228K SMEM 完整支持 FA3, 需 BS>=8 或 AB Swap 填满 M=128'
     },
     {
@@ -525,6 +577,10 @@
       scale_up_proto: 'None (PCIe5)',
       scale_up_lat_us: 0,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 1,
+      scale_out_gbs: 25,
+      scale_out_lat_us: 6.5,
+      scale_out_proto: 'RoCEv2 200G',
       envelope_note: 'sm_120 工作站无 TMEM/无 2-CTA, 锁死 100K SMEM (64x32 Shared-KV 4424 生存楔) + 无 Scale-Up'
     },
     {
@@ -562,6 +618,10 @@
       scale_up_proto: 'None (PCIe5)',
       scale_up_lat_us: 0,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 1,
+      scale_out_gbs: 25,
+      scale_out_lat_us: 6.5,
+      scale_out_proto: 'RoCEv2 200G',
       envelope_note: 'sm_120 100K SMEM 无 TMEM, FP8 拐点 383.9 精准贴合 MSA2 AI (387.5), 仅支持 PCIe5 互联'
     },
     {
@@ -599,6 +659,10 @@
       scale_up_proto: 'None (PCIe5)',
       scale_up_lat_us: 0,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 1,
+      scale_out_gbs: 12.5,
+      scale_out_lat_us: 8.0,
+      scale_out_proto: 'RoCEv2 100G',
       envelope_note: 'sm_120 100K SMEM 无 TMEM, 32 GB 显存 + PCIe5 无 Scale-Up, 需 Shared-KV (64x32) 或 CSA2 瘦身'
     },
     {
@@ -636,6 +700,10 @@
       scale_up_proto: 'None (PCIe4)',
       scale_up_lat_us: 0,
       pcie_lat_us: 18.0,
+      scale_up_domain_size: 1,
+      scale_out_gbs: 25,
+      scale_out_lat_us: 6.5,
+      scale_out_proto: 'RoCEv2 200G',
       envelope_note: 'sm_89 FA2 100K SMEM + 高 FP8 拐点 (848.4) + PCIe4 25 GB/s, 仅 (256,192) Shared-KV 守住 92K 双缓冲'
     },
     {
@@ -673,6 +741,10 @@
       scale_up_proto: 'None (PCIe5)',
       scale_up_lat_us: 0,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 1,
+      scale_out_gbs: 12.5,
+      scale_out_lat_us: 8.0,
+      scale_out_proto: 'RoCEv2 100G',
       envelope_note: '消费级 sm_120 无 TMEM + 100K SMEM, FP32 累加半速, 32 GB GDDR7 需 64x32 Tile 与低显存 KV'
     },
     {
@@ -710,6 +782,10 @@
       scale_up_proto: 'None (PCIe4)',
       scale_up_lat_us: 0,
       pcie_lat_us: 18.0,
+      scale_up_domain_size: 1,
+      scale_out_gbs: 12.5,
+      scale_out_lat_us: 8.0,
+      scale_out_proto: 'RoCEv2 100G',
       envelope_note: 'sm_89 FA2 100K SMEM + 24 GB 显存, BF16 FP32 累加半速降低 BF16 SFU 下界, FP8 仍受 512 墙约束'
     },
     {
@@ -747,6 +823,10 @@
       scale_up_proto: 'NVLink 3',
       scale_up_lat_us: 3.5,
       pcie_lat_us: 18.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 25,
+      scale_out_lat_us: 6.5,
+      scale_out_proto: 'IB HDR 200G',
       envelope_note: 'Ampere FA2 164K 中间档 SMEM, 无原生 FP8/TMA, BF16 256 FLOPs/exp 无 SFU 瓶颈但 (128,64) 宽头溢出'
     },
     {
@@ -784,6 +864,10 @@
       scale_up_proto: 'HCCS',
       scale_up_lat_us: 3.5,
       pcie_lat_us: 18.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 25,
+      scale_out_lat_us: 6.5,
+      scale_out_proto: 'RoCEv2 200G',
       envelope_note: '192K UB/L1 + 无原生 FP8/FP4, 强制退回 BF16/FP16 计算, 需 W8A16 或低比特 KV 软件反量化'
     },
     {
@@ -821,6 +905,10 @@
       scale_up_proto: 'None (PCIe4)',
       scale_up_lat_us: 0,
       pcie_lat_us: 18.0,
+      scale_up_domain_size: 1,
+      scale_out_gbs: 12.5,
+      scale_out_lat_us: 8.0,
+      scale_out_proto: 'RoCEv2 100G',
       envelope_note: 'Ampere 100K SMEM + 无原生 FP8/TMA + 24 GB PCIe4, 需 (64,32) Tile 与极致 KV 压缩'
     },
     {
@@ -858,6 +946,10 @@
       scale_up_proto: 'None (PCIe4)',
       scale_up_lat_us: 0,
       pcie_lat_us: 18.0,
+      scale_up_domain_size: 1,
+      scale_out_gbs: 12.5,
+      scale_out_lat_us: 8.0,
+      scale_out_proto: 'RoCEv2 100G',
       envelope_note: '300 GB/s 极端带宽墙 + 100K SMEM + 24 GB PCIe4, 仅纯 HBM CSA2 或 (64,32) Shared-KV 可落地'
     },
     {
@@ -896,6 +988,10 @@
       scale_up_proto: 'Custom',
       scale_up_lat_us: 2.5,
       pcie_lat_us: 14.0,
+      scale_up_domain_size: 8,
+      scale_out_gbs: 50,
+      scale_out_lat_us: 5.0,
+      scale_out_proto: 'IB NDR 400G',
       envelope_note: '自定义微架构包络, 可按需调整 SMEM, RF, SFU 与互联参数'
     }
   ];

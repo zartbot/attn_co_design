@@ -327,7 +327,7 @@ function createUiHarness() {
   });
 
   // Wire <tbody> children for ALL real tables queried via "#table-id tbody"
-  ['bwd-detail-table', 'hw-envelope-table', 'parallel-strategy-table', 'hw-matrix-table', 'fwd-metrics-table'].forEach(function (tid) {
+  ['bwd-detail-table', 'hw-envelope-table', 'parallel-strategy-table', 'train-strategy-table', 'hw-matrix-table', 'fwd-metrics-table'].forEach(function (tid) {
     var tbl = getOrCreate(tid, 'table');
     tbl.appendChild(new FakeElement('tbody'));
   });
@@ -425,17 +425,16 @@ function createUiHarness() {
   }
 
   // Load real scripts in exact index.html order
-  var scripts = [
-    'vendor/katex/katex.min.js',
-    'js/latex.js',
-    'js/presets.js',
-    'js/engine.js',
-    'js/charts.js',
-    'js/app.js'
-  ];
-  for (var si = 0; si < scripts.length; si++) {
-    vm.runInContext(fs.readFileSync(path.join(ROOT, scripts[si]), 'utf8'), ctx, { filename: scripts[si] });
-  }
+  // Note: js/presets.js and js/engine.js are pure headless physics modules (zero DOM access);
+  // loading them via native require() into ctx.AttnCodesign enables full V8 TurboFan JIT (~10x faster)
+  // while DOM-coupled scripts (katex, latex, charts, app) execute directly inside the VM DOM context.
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'vendor/katex/katex.min.js'), 'utf8'), ctx, { filename: 'vendor/katex/katex.min.js' });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/latex.js'), 'utf8'), ctx, { filename: 'js/latex.js' });
+  ctx.AttnCodesign = ctx.AttnCodesign || {};
+  ctx.AttnCodesign.PRESETS = require(path.join(ROOT, 'js/presets.js'));
+  ctx.AttnCodesign.Engine = require(path.join(ROOT, 'js/engine.js'));
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/charts.js'), 'utf8'), ctx, { filename: 'js/charts.js' });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'js/app.js'), 'utf8'), ctx, { filename: 'js/app.js' });
   flushTimers();
 
   // Populate hw-select options if not already built via appendChild
@@ -529,7 +528,7 @@ assertClose(rCsa8.memory_storage.kv_gib_single, rCsa16Init.memory_storage.kv_gib
 H.fireInput('inp-hsi-pool', 16384);
 var rCsa16Back = App.getState().lastResult;
 var cfgCsa16Back = Engine.normalizeConfig(rCsa16Back.cfg);
-assert(deepEqual(cfgCsa16Back, cfgCsa16Init), 'CSA2 hsi_pool 16K -> 8K -> 16K exact 65-key restoration');
+assert(deepEqual(cfgCsa16Back, cfgCsa16Init), 'CSA2 hsi_pool 16K -> 8K -> 16K exact 74-key restoration');
 assertClose(rCsa16Back.fwd_decode.t_idx_ms, rCsa16Init.fwd_decode.t_idx_ms, 1e-12, 'CSA2 16K -> 8K -> 16K decode indexer latency exact match');
 
 // A429: hsi_pool=0 preserves layer_topology and Tab 4 does NOT fall back to 16384
@@ -565,7 +564,7 @@ assert(App.getState().lastResult.cfg.layer_topology === null, 'Structural edit i
 assert(noticeEl.hidden === false && !noticeEl.classList.contains('hidden'), '#topology-override-notice unhidden (both attr & class) on structural exit');
 assert(noticeEl.innerHTML.indexOf('L') >= 0, '#topology-override-notice names triggering control (L)');
 
-// #inp-mode: CSA2 -> MHA -> CSA2 restores all 65 keys + layer_topology + d_model=5120
+// #inp-mode: CSA2 -> MHA -> CSA2 restores all 74 keys + layer_topology + d_model=5120
 App.loadArchPreset('csa2', true);
 H.flushTimers();
 var csaBaseline = Engine.normalizeConfig(App.getState().lastResult.cfg);
@@ -577,14 +576,14 @@ var rCsaRestored = App.getState().lastResult;
 var csaRestoredNorm = Engine.normalizeConfig(rCsaRestored.cfg);
 assert(Boolean(csaRestoredNorm.layer_topology && csaRestoredNorm.layer_topology.groups.length === 3), '#inp-mode CSA2 -> MHA -> CSA2 restores 3-group layer_topology');
 assert(csaRestoredNorm.d_model === 5120 && csaRestoredNorm.L === 40, '#inp-mode CSA2 -> MHA -> CSA2 restores d_model=5120 & L=40');
-assert(deepEqual(csaRestoredNorm, csaBaseline), '#inp-mode CSA2 -> MHA -> CSA2 exact 65-key restoration');
+assert(deepEqual(csaRestoredNorm, csaBaseline), '#inp-mode CSA2 -> MHA -> CSA2 exact 74-key restoration');
 
 // ============================================================================
-// Section 2: Sec 8.1 Lossless 65-Key Config & Custom HW Round-Trip
+// Section 2: Sec 8.1 Lossless 74-Key Config & Custom HW Round-Trip
 // ============================================================================
-section('2. Sec 8.1 Lossless 65-Key Config (Form / JSON / Hash) & Custom HW Round-Trip');
+section('2. Sec 8.1 Lossless 74-Key Config (Form / JSON / Hash) & Custom HW Round-Trip');
 
-var custom65 = Engine.normalizeConfig(Object.assign({}, PRESETS.getArchById('msa2').config, {
+var custom74 = Engine.normalizeConfig(Object.assign({}, PRESETS.getArchById('msa2').config, {
   out_prec: 'FP8',
   comm_prec: 'FP8',
   idx_selection_groups: 4,
@@ -604,28 +603,37 @@ var custom65 = Engine.normalizeConfig(Object.assign({}, PRESETS.getArchById('msa
   recompute_p: false,
   sparse_enabled: true,
   indexer_enabled: true,
-  lookahead_layers: 4
+  lookahead_layers: 4,
+  workload_mode: 'both',
+  train_tp_size: 4,
+  train_cp_size: 16,
+  train_cp_scheme: 'usp',
+  train_usp_ulysses: 4,
+  train_sp_enabled: false,
+  dp_attn_enabled: true,
+  pd_disagg_enabled: true,
+  scale_out_bw_gbs: 100
 }));
-var allCfgKeys = Object.keys(custom65).sort();
-assert(allCfgKeys.length >= 65, 'Engine.normalizeConfig exposes >= 65 canonical keys (found ' + allCfgKeys.length + ')');
+var allCfgKeys = Object.keys(custom74).sort();
+assert(allCfgKeys.length === 74, 'Engine.normalizeConfig exposes exactly 74 canonical keys (found ' + allCfgKeys.length + ')');
 
 // 2a. Form round-trip (applyConfigToForm -> readConfigFromForm)
-App.applyConfigToForm(custom65);
+App.applyConfigToForm(custom74);
 var formReadBack = Engine.normalizeConfig(App.readConfigFromForm());
-var formDrift = allCfgKeys.filter(function (k) { return !deepEqual(formReadBack[k], custom65[k]); });
+var formDrift = allCfgKeys.filter(function (k) { return !deepEqual(formReadBack[k], custom74[k]); });
 assert(formDrift.length === 0, 'Form applyConfigToForm -> readConfigFromForm lossless across all ' + allCfgKeys.length + ' keys (drift: ' + formDrift.join(',') + ')');
 
 // 2b. JSON hydration round-trip + partial JSON neutral default check
-var hydratedFull = App.hydrateExternalConfig(JSON.parse(JSON.stringify(custom65)));
+var hydratedFull = App.hydrateExternalConfig(JSON.parse(JSON.stringify(custom74)));
 App.applyConfigToForm(hydratedFull.cfg);
 var jsonReadBack = Engine.normalizeConfig(App.readConfigFromForm());
-var jsonDrift = allCfgKeys.filter(function (k) { return !deepEqual(jsonReadBack[k], custom65[k]); });
+var jsonDrift = allCfgKeys.filter(function (k) { return !deepEqual(jsonReadBack[k], custom74[k]); });
 assert(jsonDrift.length === 0, 'JSON hydrateExternalConfig -> form -> read lossless across all ' + allCfgKeys.length + ' keys (drift: ' + jsonDrift.join(',') + ')');
 
 var hydratedPartial = App.hydrateExternalConfig({ H_q: 64, H_kv: 8, d_k: 128, d_v: 128 });
 assert(hydratedPartial.cfg.mode === 'GQA' && hydratedPartial.cfg.packed_32bit_topk === false && hydratedPartial.missingCount > 0, 'Partial JSON hydration resets omitted fields to neutral GQA defaults (not MSA2)');
 
-// 2c. URL hash round-trip (config + custom HW)
+// 2c. URL hash round-trip (74-key config + custom HW incl. scale_up_domain_size & scale_out_*)
 var b200Base = PRESETS.getHardwareById('b200_sxm');
 var customHw = Object.assign({}, b200Base, {
   tmem_kib: 192,
@@ -635,38 +643,46 @@ var customHw = Object.assign({}, b200Base, {
   pcie_lat_us: 15.5,
   has_tma: false,
   has_2cta_mma: false,
-  sfu_texps: 12.34
+  sfu_texps: 12.34,
+  scale_up_domain_size: 32,
+  scale_out_gbs: 200,
+  scale_out_lat_us: 4.25,
+  scale_out_proto: 'IB Custom 1600G'
 });
-var hashPayload = { p: 'custom', h: 'b200_sxm', hc: 1, c: custom65, hw: customHw };
+var hashPayload = { p: 'custom', h: 'b200_sxm', hc: 1, c: custom74, hw: customHw };
 H.ctx.location.hash = '#cfg=' + App.encodeHashPayload(hashPayload);
 assert(App.tryLoadFromHash() === true, 'URL hash decode & tryLoadFromHash succeeds');
 var hashCfgBack = Engine.normalizeConfig(App.readConfigFromForm());
-var hashDrift = allCfgKeys.filter(function (k) { return !deepEqual(hashCfgBack[k], custom65[k]); });
+var hashDrift = allCfgKeys.filter(function (k) { return !deepEqual(hashCfgBack[k], custom74[k]); });
 assert(hashDrift.length === 0, 'URL hash round-trip lossless across all ' + allCfgKeys.length + ' config keys (drift: ' + hashDrift.join(',') + ')');
 var hashHwBack = App.readHwFromForm();
-var nonDomHwKeys = ['tmem_kib', 'cta2_smem_kib', 'cta2_tmem_kib', 'scale_up_lat_us', 'pcie_lat_us', 'has_tma', 'has_2cta_mma', 'sfu_texps'];
+var nonDomHwKeys = [
+  'tmem_kib', 'cta2_smem_kib', 'cta2_tmem_kib', 'scale_up_lat_us', 'pcie_lat_us',
+  'has_tma', 'has_2cta_mma', 'sfu_texps',
+  'scale_up_domain_size', 'scale_out_gbs', 'scale_out_lat_us', 'scale_out_proto'
+];
 var hwHashDrift = nonDomHwKeys.filter(function (k) { return hashHwBack[k] !== customHw[k]; });
-assert(hwHashDrift.length === 0, 'URL hash custom HW preserves all non-DOM fields (drift: ' + hwHashDrift.join(',') + ')');
+assert(hwHashDrift.length === 0, 'URL hash custom HW preserves all non-DOM & Scale-Out/domain fields (drift: ' + hwHashDrift.join(',') + ')');
 
 // 2d. Unedited LRU precision vs DOM edit override
 assertClose(App.readConfigFromForm().lru_hit_rate, 0.9375, 1e-12, 'Unedited inp-lru-hit preserves exact 0.9375');
 H.fireInput('inp-lru-hit', 85.0);
 assertClose(App.readConfigFromForm().lru_hit_rate, 0.85, 1e-12, 'Editing inp-lru-hit updates lru_hit_rate to 0.85');
 
-// 2e. Repeated custom HW apply/read + DOM edit preserves non-DOM fields without duplicate suffixes
+// 2e. Repeated custom HW apply/read + DOM edit preserves non-DOM & Scale-Out/domain fields without duplicate suffixes
 App.selectHardware('b200_sxm', true);
 App.applyHwToForm(customHw);
 var hwPass1 = App.readHwFromForm();
 App.applyHwToForm(hwPass1);
 var hwPass2 = App.readHwFromForm();
 var hwPassDrift = nonDomHwKeys.filter(function (k) { return hwPass1[k] !== customHw[k] || hwPass2[k] !== customHw[k]; });
-assert(hwPassDrift.length === 0, 'Repeated applyHwToForm -> readHwFromForm preserves all non-DOM HW fields');
+assert(hwPassDrift.length === 0, 'Repeated applyHwToForm -> readHwFromForm preserves all non-DOM & Scale-Out/domain HW fields');
 H.fireInput('hw-vram', 192);
 H.fireInput('hw-vram', 192);
 var hwEdited = App.getState().lastResult.hw;
 assert((hwEdited.name.match(/\u81ea\u5b9a\u4e49/g) || []).length === 1, 'Custom HW edit appends (自定义) suffix at most once: ' + hwEdited.name);
 assert((hwEdited.short_name.match(/\*/g) || []).length === 1, 'Custom HW edit appends * suffix at most once: ' + hwEdited.short_name);
-assert(hwEdited.tmem_kib === 192 && hwEdited.has_tma === false && hwEdited.cta2_smem_kib === 400, 'DOM hw-vram edit retains custom non-DOM tmem_kib/has_tma/cta2_smem_kib');
+assert(hwEdited.tmem_kib === 192 && hwEdited.has_tma === false && hwEdited.cta2_smem_kib === 400 && hwEdited.scale_up_domain_size === 32 && hwEdited.scale_out_gbs === 200 && hwEdited.scale_out_lat_us === 4.25 && hwEdited.scale_out_proto === 'IB Custom 1600G', 'DOM hw-vram edit retains custom non-DOM & Scale-Out/domain HW fields');
 
 // Clear hash after test
 H.ctx.location.hash = '';
@@ -1571,6 +1587,230 @@ assert(
   'Sec 6.3(b): Tab 6 #hw-matrix-table H800 row shows active CP=8 Decode lookahead 729.8 us alongside 1x1 baseline 29.7 us'
 );
 elements.get('btn-clear-snapshot').dispatchEvent({ type: 'click', bubbles: false });
+
+// ============================================================================
+// Section 7.5: Multi-Phase x Multi-Precision SFU (C4) Card & Modal UI Regressions
+// ============================================================================
+section('7.5 C4 Multi-Phase x Multi-Precision SFU UI & Modal Regressions');
+
+App.selectHardware('gb300_nvl72', true);
+App.loadArchPreset('msa_v1', true);
+H.flushTimers();
+var c4GridHtmlMsa1Gb300 = elements.get('constraints-grid').innerHTML;
+assert(
+  c4GridHtmlMsa1Gb300.indexOf('sfu-breakdown-box') >= 0 &&
+  c4GridHtmlMsa1Gb300.indexOf('BF16 \u7a84\u5934\u9677\u9631') >= 0 &&
+  c4GridHtmlMsa1Gb300.indexOf('NVFP4') >= 0 &&
+  c4GridHtmlMsa1Gb300.indexOf('35.3%') >= 0 &&
+  c4GridHtmlMsa1Gb300.indexOf('85%') >= 0 &&
+  c4GridHtmlMsa1Gb300.indexOf('\u914d\u6bd4\u8986\u76d6') >= 0,
+  'C4 UI: MSA v1 @ GB300 card renders multi-precision SFU matrix, BF16 narrow-head trap badge, NVFP4 35.3% FAIL, >=85% threshold label & coverage readout'
+);
+App.openConstraintModal('c4_sfu_exp');
+var c4ModalHtmlMsa1 = elements.get('modal-constraint-body').innerHTML;
+assert(
+  c4ModalHtmlMsa1.indexOf('sfu-breakdown-box') >= 0 &&
+  c4ModalHtmlMsa1.indexOf('Prefill') >= 0 &&
+  c4ModalHtmlMsa1.indexOf('Decode') >= 0 &&
+  c4ModalHtmlMsa1.indexOf('Backward') >= 0 &&
+  c4ModalHtmlMsa1.indexOf('KL \u6559\u5e08\u53cd\u5411') >= 0,
+  'C4 UI: Constraint detail modal renders full Prefill/Decode/Backward/KL multi-phase SFU breakdown'
+);
+App.closeConstraintModal();
+
+App.selectHardware('h800_sxm', true);
+App.loadArchPreset('mla_v3', true);
+H.flushTimers();
+var c4GridHtmlMlaH800 = elements.get('constraints-grid').innerHTML;
+var c4MlaH800Obj = App.getState().lastResult.constraints_check[3];
+assert(
+  c4MlaH800Obj.status === 'warn' &&
+  c4GridHtmlMlaH800.indexOf('Prefill 62.5%') >= 0 &&
+  c4GridHtmlMlaH800.indexOf('192/128') >= 0 &&
+  c4GridHtmlMlaH800.indexOf('576/512') >= 0,
+  'C4 UI: MLA V3 @ H800 card surfaces Prefill 62.5% WARN (192/128) alongside Decode 100% (576/512)'
+);
+
+App.selectHardware('h800_sxm', true);
+App.loadArchPreset('msa2', true);
+H.flushTimers();
+
+// ============================================================================
+// Section 7.6: Tab 5 3-Lens Workbench, Training Parallelism, PD Disagg,
+//              6 Communication Constraints, Tab 3 Bridge & 4-Mode SVG Charts
+// ============================================================================
+section('7.6 Tab 5 3-Lens Workbench, Training Parallelism, PD Disagg, 6 Comm Walls & 4-Mode Charts');
+
+// 7.6a. Initial lens is 'inference', then switch 'training' -> 'pd_comm' -> 'inference'
+var paneInf = elements.get('par-lens-inference');
+var paneTr = elements.get('par-lens-training');
+var panePd = elements.get('par-lens-pd-comm');
+assert(
+  App.getState().parallelLens === 'inference' &&
+  !paneInf.classList.contains('hidden') &&
+  paneTr.classList.contains('hidden') &&
+  panePd.classList.contains('hidden'),
+  'Tab 5 3-Lens: starts on inference lens with training & pd_comm panes hidden'
+);
+
+App.switchParallelLens('training');
+var chartTrSvg = elements.get('chart-parallel-scaling').innerHTML;
+var chartTrXml = validateSvgXml(chartTrSvg);
+assert(
+  App.getState().parallelLens === 'training' &&
+  App.getState().parallelChartMode === 'train_bwd' &&
+  paneInf.classList.contains('hidden') &&
+  !paneTr.classList.contains('hidden') &&
+  panePd.classList.contains('hidden') &&
+  chartTrXml.ok,
+  'Tab 5 3-Lens: switchParallelLens(training) reveals training pane, sets train_bwd chart mode & renders valid SVG' + (chartTrXml.ok ? '' : (' -> ' + chartTrXml.error))
+);
+
+App.switchParallelLens('pd_comm');
+var chartPdSvg = elements.get('chart-parallel-scaling').innerHTML;
+var chartPdXml = validateSvgXml(chartPdSvg);
+assert(
+  App.getState().parallelLens === 'pd_comm' &&
+  App.getState().parallelChartMode === 'pd_disagg' &&
+  paneInf.classList.contains('hidden') &&
+  paneTr.classList.contains('hidden') &&
+  !panePd.classList.contains('hidden') &&
+  chartPdXml.ok,
+  'Tab 5 3-Lens: switchParallelLens(pd_comm) reveals pd_comm pane, sets pd_disagg chart mode & renders valid SVG' + (chartPdXml.ok ? '' : (' -> ' + chartPdXml.error))
+);
+
+// 7.6b. #par-comm-wall-summary renders 6-wall PASS/WARN/FAIL tally & fabric badge
+var wallSumText = elements.get('par-comm-wall-summary').textContent;
+assert(
+  wallSumText.indexOf('6 \u5927\u901a\u4fe1\u5899') >= 0 &&
+  wallSumText.indexOf('PASS') >= 0 &&
+  wallSumText.indexOf('WARN') >= 0 &&
+  wallSumText.indexOf('FAIL') >= 0 &&
+  wallSumText.indexOf('Scale-Out RDMA') >= 0,
+  'Tab 5 3-Lens: #par-comm-wall-summary displays 6-wall PASS/WARN/FAIL counts & Scale-Out RDMA badge on pd_comm lens'
+);
+
+// 7.6c. #train-strategy-table real rows + #train-verdict-banner + 3 fabric cards (H800 CP=64 spill vs GB300 NVL72 intra-domain)
+App.switchParallelLens('training');
+H.fireInput('inp-workload-mode', 'training');
+H.fireInput('inp-train-cp', 64);
+H.fireInput('inp-train-cp-scheme', 'sparse_dispatch');
+var trainTbody = H.doc.querySelector('#train-strategy-table tbody');
+var trainRowsCnt = countRows(trainTbody);
+var trainTblText = trainTbody.textContent;
+var trainBannerText = elements.get('train-verdict-banner').textContent;
+assert(
+  trainRowsCnt >= 7 &&
+  trainTblText.indexOf('ZigZag') >= 0 &&
+  trainTblText.indexOf('Ulysses') >= 0 &&
+  trainTblText.indexOf('USP') >= 0 &&
+  trainTblText.indexOf('MagiSparse') >= 0,
+  'Tab 5 Training: #train-strategy-table renders ' + trainRowsCnt + ' real rows covering ZigZag, Ulysses, USP & MagiSparse'
+);
+assert(
+  trainBannerText.indexOf('Scale-Up \u57df\u6ea2\u51fa') >= 0 &&
+  elements.get('train-card-scaleup').textContent.indexOf('Scale-Up') >= 0 &&
+  elements.get('train-card-scaleout').textContent.indexOf('Scale-Out') >= 0 &&
+  elements.get('train-card-pcie').textContent.indexOf('PCIe-Only') >= 0 &&
+  elements.get('train-card-scaleout').textContent.indexOf('0.147') >= 0,
+  'Tab 5 Training: H800 CP=64 surfaces Scale-Up domain spill in banner & populates all 3 fabric cards (MagiSparse 3-stage f_eff=0.147)'
+);
+
+// Tab 3 #bwd-parallel-bridge populated with jump trigger to Tab 5 training lens
+var bwdBridgeHtml = elements.get('bwd-parallel-bridge').innerHTML;
+assert(
+  bwdBridgeHtml.indexOf('data-jump-par-lens="training"') >= 0 &&
+  bwdBridgeHtml.indexOf('CP=64') >= 0 &&
+  bwdBridgeHtml.indexOf('MagiSparse') >= 0,
+  'Tab 3 Bridge: #bwd-parallel-bridge renders active training parallelism summary & data-jump-par-lens="training" button'
+);
+
+// GB300 NVL72 (domain=72) keeps CP=64 intra-domain
+App.selectHardware('gb300_nvl72', true);
+H.flushTimers();
+var gbTrainBannerText = elements.get('train-verdict-banner').textContent;
+assert(
+  gbTrainBannerText.indexOf('Scale-Up \u57df\u6ea2\u51fa') < 0 &&
+  gbTrainBannerText.indexOf('72') >= 0,
+  'Tab 5 Training: GB300 NVL72 (domain=72) keeps CP=64 intra-domain without domain spill warning'
+);
+
+// 7.6d. #pd-disagg-panel & all 6 #comm-constraints-grid .comm-card cards with strict KaTeX
+App.selectHardware('h800_sxm', true);
+App.loadArchPreset('msa2', true);
+H.flushTimers();
+App.switchParallelLens('pd_comm');
+var pdPanelHtml = elements.get('pd-disagg-panel').innerHTML;
+var pdPanelText = elements.get('pd-disagg-panel').textContent;
+assert(
+  pdPanelHtml.indexOf('id="btn-pd-disagg-toggle"') >= 0 &&
+  pdPanelText.indexOf('18.20 GiB') >= 0 &&
+  pdPanelText.indexOf('512.0 MiB') >= 0 &&
+  pdPanelText.indexOf('Eq. 28') >= 0 &&
+  pdPanelText.indexOf('h=50%') >= 0 &&
+  pdPanelText.indexOf('h=80%') >= 0 &&
+  pdPanelText.indexOf('h=90%') >= 0 &&
+  pdPanelText.indexOf('DP-Attention') >= 0,
+  'Tab 5 PD Lens: #pd-disagg-panel renders 18.20 GiB KV, 512.0 MiB MFlashKV tail warm-up, Eq. 28 Prefix-Cache BW law & DP-Attention summary'
+);
+
+var commGridHtml = elements.get('comm-constraints-grid').innerHTML;
+var commCardMatches = commGridHtml.match(/class="comm-card(?:\s|")/g) || [];
+var expectedCcDomIds = [
+  'cc1_tp_kv_dup', 'cc2_ulysses_heads', 'cc3_ring_overlap',
+  'cc4_decode_latency', 'cc5_scale_out_spill', 'cc6_pd_kv_transfer'
+];
+var allCcDomPresent = expectedCcDomIds.every(function (cid) {
+  return commGridHtml.indexOf('data-comm-id="' + cid + '"') >= 0;
+});
+var ccDomKatexCount = (commGridHtml.match(/class="katex"/g) || []).length;
+var ccDomStrictOk = true;
+var ccDomStrictErr = '';
+App.getState().lastResult.comm_constraints.forEach(function (cc) {
+  [cc.formula_latex, cc.formula_live_latex].forEach(function (tex) {
+    try {
+      var out = H.ctx.katex.renderToString(tex, { displayMode: false, throwOnError: true, strict: true });
+      if (out.indexOf('katex') < 0) throw new Error('missing katex');
+    } catch (err) {
+      ccDomStrictOk = false;
+      if (!ccDomStrictErr) ccDomStrictErr = cc.id + ': ' + err.message;
+    }
+  });
+});
+assert(
+  commCardMatches.length === 6 && allCcDomPresent && ccDomKatexCount >= 12 && ccDomStrictOk,
+  'Tab 5 PD Lens: #comm-constraints-grid renders all 6 .comm-card cards (cc1..cc6) with ' + ccDomKatexCount + ' KaTeX math blocks (strict KaTeX OK)' + (ccDomStrictErr ? (' -> ' + ccDomStrictErr) : '')
+);
+
+// 7.6e. All 4 #chart-parallel-scaling modes (decode, prefill, train_bwd, pd_disagg) x 5 archs = 20 strict XML SVGs
+var par4Modes = ['decode', 'prefill', 'train_bwd', 'pd_disagg'];
+var par4Archs = ['mha_64', 'gqa_8', 'mla_v3', 'msa2', 'csa2'];
+var par4Ok = 0;
+var par4Total = 0;
+var par4Err = '';
+par4Archs.forEach(function (aid) {
+  var cObj = PRESETS.getArchById(aid).config;
+  var rObj = Engine.computeAll(cObj, H800);
+  var swpObj = Engine.sweepParallelContext(rObj.cfg, H800);
+  par4Modes.forEach(function (md) {
+    par4Total++;
+    var box = H.makeBox();
+    Charts.renderParallelScaling(box, rObj, swpObj, md, null);
+    var vRes = validateSvgXml(box.innerHTML);
+    if (vRes.ok) par4Ok++;
+    else if (!par4Err) par4Err = aid + '/' + md + ': ' + vRes.error;
+  });
+});
+assert(
+  par4Ok === par4Total && par4Total === 20,
+  'Tab 5 Charts: All 4 #chart-parallel-scaling modes (decode/prefill/train_bwd/pd_disagg) x 5 archs produce valid XML SVGs with zero NaN/Infinity (' + par4Ok + '/' + par4Total + ')' + (par4Err ? (' -> ' + par4Err) : '')
+);
+
+// Restore default lens & preset cleanly
+App.switchParallelLens('inference');
+App.selectHardware('h800_sxm', true);
+App.loadArchPreset('msa2', true);
+H.flushTimers();
 
 // ============================================================================
 // Section 8: Zero Forbidden Full-Width Chinese Punctuation Across First-Party Files

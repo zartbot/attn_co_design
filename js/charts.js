@@ -4095,7 +4095,7 @@
 
   // ===========================================================================
   // 7. renderParallelScaling(container, result, parallelSweep, mode, tooltipEl)
-  //    Modes: 'decode' (default) | 'prefill'
+  //    Modes: 'decode' (default) | 'prefill' | 'train_bwd' | 'pd_disagg'
   // ===========================================================================
   function renderParallelScaling(container, result, parallelSweep, mode, tooltipEl) {
     if (!container || !result) return;
@@ -4107,6 +4107,12 @@
       actualMode = 'decode';
     }
     var m = String(actualMode || 'decode').toLowerCase();
+    if (m === 'train_bwd') {
+      return renderParallelScalingTrainBwd(container, result, parallelSweep, actualTooltip);
+    }
+    if (m === 'pd_disagg') {
+      return renderParallelScalingPdDisagg(container, result, parallelSweep, actualTooltip);
+    }
     if (m !== 'decode' && m !== 'prefill') m = 'decode';
 
     var cfg = result.cfg || {};
@@ -5061,6 +5067,1069 @@
     svg.push('</svg>');
     container.innerHTML = svg.join('');
     bindTooltips(container, actualTooltip);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Helper: Compact ms / s formatter for Training & PD Disaggregation charts
+  // ---------------------------------------------------------------------------
+  function fmtMsShort(val) {
+    if (typeof val !== 'number' || !isFinite(val)) return '--';
+    var abs = Math.abs(val);
+    if (abs === 0) return '0 ms';
+    if (abs < 0.01) return '<0.01ms';
+    if (abs < 1) return val.toFixed(2) + 'ms';
+    if (abs < 10) return val.toFixed(1) + 'ms';
+    if (abs < 1000) return Math.round(val) + 'ms';
+    var sec = val / 1000.0;
+    if (sec < 10) return sec.toFixed(2) + 's';
+    if (sec < 100) return sec.toFixed(1) + 's';
+    if (sec < 10000) return Math.round(sec) + 's';
+    return (sec / 1000.0).toFixed(1) + 'ks';
+  }
+
+  function fmtMsTick(val) {
+    if (typeof val !== 'number' || !isFinite(val) || val <= 0) return '';
+    if (val >= 1000000) return Math.round(val / 1000000) + 'ks';
+    if (val >= 1000) {
+      var s = val / 1000;
+      return (Math.abs(s - Math.round(s)) < 1e-6 ? String(Math.round(s)) : s.toFixed(1)) + 's';
+    }
+    if (val >= 1) return (Math.abs(val - Math.round(val)) < 1e-6 ? String(Math.round(val)) : val.toFixed(1)) + 'ms';
+    if (val >= 0.1) return val.toFixed(1) + 'ms';
+    return val.toFixed(2) + 'ms';
+  }
+
+  function fmtPctTick(val) {
+    if (typeof val !== 'number' || !isFinite(val) || val <= 0) return '';
+    if (val >= 1000) return Math.round(val / 1000) + 'k%';
+    if (val >= 1) return (Math.abs(val - Math.round(val)) < 1e-6 ? String(Math.round(val)) : val.toFixed(1)) + '%';
+    if (val >= 0.1) return val.toFixed(1) + '%';
+    return val.toFixed(2) + '%';
+  }
+
+  function svgRHideBwdLabel(prefix, suffix) {
+    return escXml(prefix || '') + 'R<tspan dy="1.8" font-size="72%">bwd</tspan><tspan dy="-1.8">&#8203;</tspan>' + escXml(suffix || '');
+  }
+
+  // ===========================================================================
+  // 7b. renderParallelScalingTrainBwd(container, result, parallelSweep, tooltipEl)
+  //     Mode: 'train_bwd' - Training Fwd+Bwd Parallelism & Comm Hiding Chart
+  // ===========================================================================
+  function renderParallelScalingTrainBwd(container, result, parallelSweep, tooltipEl) {
+    if (!container || !result) return;
+
+    var cfg = result.cfg || {};
+    var hw = result.hw || {};
+    var tp = result.training_parallel || {};
+    var sweep = parallelSweep;
+    if (!sweep || !Array.isArray(sweep.points) || sweep.points.length === 0) {
+      if (ns.Engine && typeof ns.Engine.sweepParallelContext === 'function') {
+        sweep = ns.Engine.sweepParallelContext(cfg, hw);
+      } else {
+        sweep = { p_ref: safePos(tp.p_ref, 8), points: [] };
+      }
+    }
+
+    var pRef = safePos(tp.p_ref, safePos(sweep.p_ref, 8));
+    var stratMat = Array.isArray(tp.strategy_matrix) ? tp.strategy_matrix : [];
+
+    function findTrainRow(id) {
+      for (var i = 0; i < stratMat.length; i++) {
+        var r = stratMat[i];
+        if (r && (r.id === id || r.candidate_id === id)) return r;
+      }
+      return null;
+    }
+
+    var targetDefs = [
+      { id: 'tp_sp', label: 'TP+SP', schemeKey: 'tp_sp' },
+      { id: 'cp_ring', label: 'Ring', schemeKey: 'ring' },
+      { id: 'cp_zigzag', label: 'ZigZag', schemeKey: 'zigzag_ring' },
+      { id: 'cp_ulysses', label: 'Ulysses', schemeKey: 'ulysses' },
+      { id: 'cp_usp', label: 'USP', schemeKey: 'usp' },
+      { id: 'cp_sparse_dispatch', label: 'MagiSparse', schemeKey: 'sparse_dispatch' },
+      { id: 'cp_topk_union', label: 'TopK-Union', schemeKey: 'topk_union' }
+    ];
+
+    var activeTp = safeNum(tp.eval_tp, safeNum(tp.tp_size, 1));
+    var activeCp = safeNum(tp.eval_cp, safeNum(tp.cp_size, 1));
+    var activeScheme = String(tp.cp_scheme || cfg.train_cp_scheme || 'zigzag_ring');
+
+    var rows = [];
+    for (var ti = 0; ti < targetDefs.length; ti++) {
+      var td = targetDefs[ti];
+      var found = findTrainRow(td.id);
+      if (!found) continue;
+      var isAct = (td.id === 'tp_sp' && activeTp > 1 && activeCp <= 1) ||
+        (td.id !== 'tp_sp' && activeCp > 1 && activeTp <= 1 && activeScheme === td.schemeKey);
+      rows.push({
+        id: td.id,
+        label: td.label,
+        fullLabel: String(found.label || td.label),
+        isActive: isAct,
+        su: found.scale_up || null,
+        rdma: found.scale_out_rdma || null
+      });
+    }
+
+    var W = 920;
+    var H = 420;
+    var svg = [];
+    svg.push('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H +
+      '" role="img" aria-label="训练前反向并行延迟拆解与通信掩盖扩展图">');
+    svg.push('<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="var(--chart-bg)" />');
+
+    // =========================================================================
+    // LEFT PANEL (x: 10..480): Horizontal Paired Stacked Bars (SU vs RDMA)
+    // =========================================================================
+    var lX = 10;
+    var lW = 470;
+    var lPlotX = 108;
+    var lPlotY = 60;
+    var lPlotW = 264;
+    var lPlotH = 294;
+
+    svg.push('<rect x="' + lX + '" y="10" width="' + lW + '" height="400" rx="8" fill="var(--chart-surface)" stroke="var(--chart-grid)" stroke-width="1" />');
+    svg.push('<text x="22" y="29" font-family="var(--font-sans)" font-size="11.2" font-weight="700" fill="var(--chart-text)">' +
+      escXml('训练 Fwd+Bwd 并行拆解: Scale-Up vs RDMA (P=' + pRef + ')') + '</text>');
+
+    // Compact legend row
+    svg.push('<rect x="22" y="39" width="9" height="8" rx="1.5" fill="var(--chart-c1)" fill-opacity="0.88" />');
+    svg.push('<text x="34" y="46.5" font-family="var(--font-sans)" font-size="8.6" fill="var(--chart-muted)">计算 Fwd+Bwd</text>');
+    svg.push('<rect x="114" y="39" width="9" height="8" rx="1.5" fill="var(--chart-c6)" fill-opacity="0.90" />');
+    svg.push('<text x="126" y="46.5" font-family="var(--font-sans)" font-size="8.6" fill="var(--chart-muted)">暴露通信</text>');
+    svg.push('<circle cx="186" cy="43" r="3" fill="var(--chart-c2)" />');
+    svg.push('<text x="192" y="46.5" font-family="var(--font-mono)" font-size="8.3" fill="var(--chart-muted)">SU (上条)</text>');
+    svg.push('<circle cx="252" cy="43" r="3" fill="var(--chart-c4)" />');
+    svg.push('<text x="258" y="46.5" font-family="var(--font-mono)" font-size="8.3" fill="var(--chart-muted)">RDMA (下条)</text>');
+    svg.push('<text x="470" y="46.5" text-anchor="end" font-family="var(--font-mono)" font-size="8.0" font-weight="600" fill="var(--color-pass)">' +
+      svgRHideBwdLabel('', '>=1x 掩盖') + '</text>');
+
+    svg.push('<rect x="' + lPlotX + '" y="' + lPlotY + '" width="' + lPlotW + '" height="' + lPlotH +
+      '" rx="4" fill="var(--chart-bg)" stroke="var(--chart-grid)" stroke-width="1" />');
+
+    var anyTruncated = false;
+    var anyInfeasible = false;
+
+    if (rows.length > 0) {
+      // Compute scale with outlier protection so normal strategies stay wide & readable
+      var allTotals = [];
+      for (var ri = 0; ri < rows.length; ri++) {
+        var rSu = rows[ri].su;
+        var rRd = rows[ri].rdma;
+        if (rSu) {
+          var tSu = Math.max(0, safeNum(rSu.t_comp_total_ms, 0)) + Math.max(0, safeNum(rSu.t_comm_exposed_ms, 0));
+          if (tSu > 0) allTotals.push(tSu);
+        }
+        if (rRd) {
+          var tRd = Math.max(0, safeNum(rRd.t_comp_total_ms, 0)) + Math.max(0, safeNum(rRd.t_comm_exposed_ms, 0));
+          if (tRd > 0) allTotals.push(tRd);
+        }
+      }
+      allTotals.sort(function (a, b) { return a - b; });
+      var maxTot = allTotals.length > 0 ? allTotals[allTotals.length - 1] : 1;
+      var medTot = allTotals.length > 0 ? allTotals[Math.floor(allTotals.length / 2)] : 1;
+      var xBarMax = safePos(maxTot * 1.06, 1);
+      if (medTot > 0 && maxTot > medTot * 6.0) {
+        xBarMax = safePos(medTot * 5.0, 1);
+      }
+
+      function bwOf(val) {
+        return (clamp(safeNum(val, 0), 0, xBarMax) / xBarMax) * lPlotW;
+      }
+
+      // Vertical X gridlines (4 steps)
+      for (var gx = 0; gx <= 3; gx++) {
+        var gVal = (xBarMax * gx) / 3.0;
+        var gXp = lPlotX + (lPlotW * gx) / 3.0;
+        if (gx > 0 && gx < 3) {
+          svg.push('<line x1="' + fx(gXp) + '" y1="' + lPlotY + '" x2="' + fx(gXp) + '" y2="' + (lPlotY + lPlotH) +
+            '" stroke="var(--chart-grid)" stroke-width="0.8" stroke-dasharray="2,3" />');
+        }
+        var tAnchor = gx === 0 ? 'start' : (gx === 3 ? 'end' : 'middle');
+        svg.push('<text x="' + fx(gXp) + '" y="' + (lPlotY + lPlotH + 13) +
+          '" text-anchor="' + tAnchor + '" font-family="var(--font-mono)" font-size="8.2" fill="var(--chart-muted)">' +
+          escXml(gx === 0 ? '0' : fmtMsShort(gVal)) + '</text>');
+      }
+
+      var rowStep = lPlotH / rows.length;
+      var barH = Math.min(12.5, Math.max(8, (rowStep - 12) / 2.0));
+      var barGap = 3;
+
+      function renderSubBar(row, ep, isSu, yTop) {
+        var fabTag = isSu ? 'SU' : 'RDMA';
+        var fabName = isSu ? 'Scale-Up' : 'Scale-Out RDMA';
+        var fabCol = isSu ? 'var(--chart-c2)' : 'var(--chart-c4)';
+        var compMs = ep ? Math.max(0, safeNum(ep.t_comp_total_ms, 0)) : 0;
+        var commMs = ep ? Math.max(0, safeNum(ep.t_comm_exposed_ms, 0)) : 0;
+        var totMs = compMs + commMs;
+        var ovPct = ep ? safeNum(ep.comm_overhead_pct, totMs > 0 ? (commMs / totMs) * 100 : 0) : 0;
+        var rBwd = (ep && typeof ep.r_hide_bwd === 'number' && isFinite(ep.r_hide_bwd)) ? ep.r_hide_bwd : null;
+        var rFwd = (ep && typeof ep.r_hide_fwd === 'number' && isFinite(ep.r_hide_fwd)) ? ep.r_hide_fwd : null;
+        var sp = ep ? safeNum(ep.train_net_speedup, 1) : 1;
+        var effPct = ep ? safeNum(ep.scaling_efficiency_pct, 0) : 0;
+        var headFeas = ep ? (ep.head_feasible !== false) : true;
+        var feasLbl = ep ? String(ep.feasible_label || '') : '';
+        var isInfeas = (!headFeas) || (feasLbl.indexOf('不可行') >= 0);
+        if (isInfeas) anyInfeasible = true;
+
+        var isCapped = totMs > xBarMax * 1.001;
+        if (isCapped) anyTruncated = true;
+
+        // Tooltip rows
+        var ttRows = [
+          ['互联链路', ep && ep.link_label ? String(ep.link_label) : fabName],
+          ['前向 + 反向计算', fmtMsShort(ep ? safeNum(ep.t_fwd_local_ms, 0) : 0) + ' + ' + fmtMsShort(ep ? safeNum(ep.t_bwd_local_ms, 0) : 0) + ' = ' + fmtMsShort(compMs)],
+          ['暴露通信耗时', fmtMsShort(commMs) + ' (' + fmtNum(ovPct, 1) + '%)'],
+          ['合计耗时 / 净加速', fmtMsShort(totMs) + ' (' + fmtNum(sp, 2) + 'x, 效率 ' + fmtNum(effPct, 1) + '%)'],
+          ['反向掩盖比 R_bwd', (rBwd !== null && rBwd > 0) ? (fmtCompact(rBwd) + 'x' + (rBwd >= 1 ? ' (完全掩盖)' : ' (暴露)')) : 'N/A (阻塞通信)'],
+          ['前向掩盖比 R_fwd', (rFwd !== null && rFwd > 0) ? (fmtCompact(rFwd) + 'x') : 'N/A']
+        ];
+        if (ep && typeof ep.act_mem_per_gpu_gib === 'number' && isFinite(ep.act_mem_per_gpu_gib)) {
+          ttRows.push(['单卡激活显存', fmtCompact(ep.act_mem_per_gpu_gib) + ' GiB']);
+        }
+        if (ep && ep.causal_load_imbalance_x > 1.05) {
+          ttRows.push(['因果负载不均衡', fmtNum(ep.causal_load_imbalance_x, 2) + 'x (朴素 Ring 惩罚)']);
+        }
+        if (ep && ep.topk_union_saturated) {
+          ttRows.push(['TopK-Union 诊断', '块并集饱和 (f_eff=' + fmtNum(safeNum(ep.f_sparse_eff, 1), 2) + ')']);
+        }
+        ttRows.push(['可行性状态', isInfeas ? ('Infeasible: ' + (feasLbl || '头数不足')) : (feasLbl || String(ep ? ep.feasible_status : 'pass'))]);
+
+        // Micro fabric label
+        svg.push('<text x="' + (lPlotX - 5) + '" y="' + fx(yTop + barH * 0.78) +
+          '" text-anchor="end" font-family="var(--font-mono)" font-size="7.3" font-weight="700" fill="' + fabCol + '">' +
+          fabTag + '</text>');
+
+        svg.push('<g' + ttAttrs(row.fullLabel + ' [' + fabName + ']', ttRows) + '>');
+        // Transparent full-row hit target
+        svg.push('<rect x="' + lPlotX + '" y="' + fx(yTop - 1) + '" width="' + (lPlotW + 96) + '" height="' + fx(barH + 2) + '" fill="transparent" />');
+
+        if (isInfeas) {
+          var infW = Math.max(18, Math.min(lPlotW, bwOf(totMs)));
+          svg.push('<rect x="' + lPlotX + '" y="' + fx(yTop) + '" width="' + fx(infW) + '" height="' + fx(barH) +
+            '" rx="2" fill="var(--color-fail)" fill-opacity="0.14" stroke="var(--color-fail)" stroke-width="1" stroke-dasharray="3,2" />');
+          // Infeasible badge on right annotation column
+          var bxInf = lPlotX + lPlotW + 6;
+          svg.push('<rect x="' + bxInf + '" y="' + fx(yTop) + '" width="64" height="' + fx(barH) +
+            '" rx="5" fill="var(--color-fail)" fill-opacity="0.15" stroke="var(--color-fail)" stroke-opacity="0.65" stroke-width="0.9" />');
+          svg.push('<text x="' + fx(bxInf + 32) + '" y="' + fx(yTop + barH * 0.78) +
+            '" text-anchor="middle" font-family="var(--font-mono)" font-size="7.4" font-weight="700" fill="var(--color-fail)">Infeasible</text>');
+        } else {
+          var wComp = bwOf(compMs);
+          var remW = Math.max(0, lPlotW - wComp);
+          var wComm = Math.min(remW, bwOf(commMs));
+          if (compMs > 0 && wComp < 2) wComp = 2;
+          if (commMs > 0 && wComm < 2 && remW >= 2) wComm = 2;
+
+          if (wComp > 0) {
+            svg.push('<rect x="' + lPlotX + '" y="' + fx(yTop) + '" width="' + fx(wComp) + '" height="' + fx(barH) +
+              '" rx="2" fill="var(--chart-c1)" fill-opacity="' + (isSu ? '0.88' : '0.52') + '" />');
+          }
+          if (wComm > 0) {
+            svg.push('<rect x="' + fx(lPlotX + wComp) + '" y="' + fx(yTop) + '" width="' + fx(wComm) + '" height="' + fx(barH) +
+              '" rx="1.5" fill="var(--chart-c6)" fill-opacity="' + (isSu ? '0.92' : '0.82') + '" />');
+          }
+          if (isCapped) {
+            svg.push('<rect x="' + (lPlotX + lPlotW - 15) + '" y="' + fx(yTop) + '" width="15" height="' + fx(barH) +
+              '" rx="1.5" fill="var(--chart-bg)" fill-opacity="0.82" />');
+            svg.push('<text x="' + (lPlotX + lPlotW - 7.5) + '" y="' + fx(yTop + barH * 0.80) +
+              '" text-anchor="middle" font-family="var(--font-mono)" font-size="8.0" font-weight="700" fill="var(--color-fail)">&gt;&gt;</text>');
+          }
+
+          // Right annotation: R_hide_bwd or comm_overhead_pct
+          var annX = lPlotX + lPlotW + 6;
+          var annY = yTop + barH * 0.78;
+          if (rBwd !== null && rBwd > 0) {
+            var rCol = rBwd >= 1.0 ? 'var(--color-pass)' : (rBwd >= 0.5 ? 'var(--color-warn)' : 'var(--color-fail)');
+            var ovSuffix = ovPct >= 1.0 ? (' (' + fmtNum(ovPct, 0) + '%)') : '';
+            svg.push('<text x="' + annX + '" y="' + fx(annY) +
+              '" font-family="var(--font-mono)" font-size="7.6" font-weight="700" fill="' + rCol + '">' +
+              svgRHideBwdLabel('', ' ' + fmtCompact(rBwd) + 'x' + ovSuffix) + '</text>');
+          } else {
+            var ovCol = ovPct >= 30 ? 'var(--color-fail)' : (ovPct >= 10 ? 'var(--color-warn)' : 'var(--color-pass)');
+            svg.push('<text x="' + annX + '" y="' + fx(annY) +
+              '" font-family="var(--font-mono)" font-size="7.6" font-weight="700" fill="' + ovCol + '">' +
+              escXml('Comm ' + fmtNum(ovPct, 1) + '%') + '</text>');
+          }
+        }
+        svg.push('</g>');
+      }
+
+      for (var rj = 0; rj < rows.length; rj++) {
+        var rItem = rows[rj];
+        var rowTop = lPlotY + rj * rowStep;
+        var pairH = barH * 2 + barGap;
+        var ySu = rowTop + (rowStep - pairH) / 2.0;
+        var yRdma = ySu + barH + barGap;
+
+        if (rItem.isActive) {
+          svg.push('<rect x="16" y="' + fx(rowTop + 2) + '" width="458" height="' + fx(rowStep - 4) +
+            '" rx="4" fill="var(--chart-c1)" fill-opacity="0.06" stroke="var(--chart-c1)" stroke-opacity="0.38" stroke-width="1" />');
+        } else if (rj % 2 === 1) {
+          svg.push('<rect x="' + (lPlotX + 1) + '" y="' + fx(rowTop) + '" width="' + (lPlotW - 2) + '" height="' + fx(rowStep) +
+            '" fill="var(--chart-surface)" fill-opacity="0.45" />');
+        }
+        if (rj > 0) {
+          svg.push('<line x1="18" y1="' + fx(rowTop) + '" x2="472" y2="' + fx(rowTop) +
+            '" stroke="var(--chart-grid)" stroke-width="0.7" stroke-opacity="0.7" />');
+        }
+
+        // Strategy name
+        svg.push('<text x="20" y="' + fx(rowTop + rowStep * 0.54) +
+          '" font-family="var(--font-mono)" font-size="8.6" font-weight="' + (rItem.isActive ? '700' : '600') +
+          '" fill="' + (rItem.isActive ? 'var(--chart-c1)' : 'var(--chart-text)') + '">' +
+          escXml(rItem.label) + '</text>');
+
+        renderSubBar(rItem, rItem.su, true, ySu);
+        renderSubBar(rItem, rItem.rdma, false, yRdma);
+      }
+    } else {
+      svg.push('<text x="' + fx(lPlotX + lPlotW / 2) + '" y="' + fx(lPlotY + lPlotH / 2) +
+        '" text-anchor="middle" font-family="var(--font-sans)" font-size="11" fill="var(--chart-muted)">暂无训练并行矩阵数据</text>');
+    }
+
+    var lTrainFoot = anyTruncated
+      ? '注: >> 标示柱体超出横轴截断上限 (悬浮查看精确 ms); 右侧标注反向掩盖比或通信占比'
+      : (anyInfeasible
+        ? '注: Infeasible 标示头数不足以支撑该并行度; 右侧标注反向掩盖比 R_bwd 或通信占比'
+        : '上条 Scale-Up / 下条 Scale-Out RDMA; 蓝色=计算 (Fwd+Bwd), 红色=暴露通信');
+    svg.push('<text x="' + fx(lX + lW / 2) + '" y="398" text-anchor="middle" font-family="var(--font-sans)" font-size="8.3" fill="var(--chart-muted)">' +
+      svgSub(lTrainFoot) + '</text>');
+
+    // =========================================================================
+    // RIGHT PANEL (x: 492..910): 4K -> 2M Training Net Speedup Curves (Log-Y)
+    // =========================================================================
+    var rBoxX = 492;
+    var rBoxW = 418;
+    var rPlotX = rBoxX + 50;
+    var rPlotY = 68;
+    var rPlotW = rBoxW - 64;
+    var rPlotH = 276;
+
+    svg.push('<rect x="' + rBoxX + '" y="10" width="' + rBoxW + '" height="400" rx="8" fill="var(--chart-surface)" stroke="var(--chart-grid)" stroke-width="1" />');
+    svg.push('<text x="' + (rBoxX + 14) + '" y="29" font-family="var(--font-sans)" font-size="11.2" font-weight="700" fill="var(--chart-text)">' +
+      escXml('4K-2M 训练净加速比扩展 (P=' + pRef + ', Fwd+Bwd)') + '</text>');
+
+    var tSeries = [
+      { key: 'train_tp_su_x', label: 'TP+SP (SU)', color: 'var(--chart-c4)', dash: '' },
+      { key: 'train_zigzag_su_x', label: 'ZigZag (SU)', color: 'var(--chart-c1)', dash: '' },
+      { key: 'train_usp_su_x', label: 'USP (SU)', color: 'var(--chart-c3)', dash: '' },
+      { key: 'train_sparse_su_x', label: 'MagiSparse (SU)', color: 'var(--chart-c5)', dash: '' },
+      { key: 'train_zigzag_rdma_x', label: 'ZigZag (RDMA)', color: 'var(--chart-c6)', dash: '5,3' }
+    ];
+
+    // 2-row compact legend
+    var legRow1X = rBoxX + 14;
+    for (var l1 = 0; l1 < 3; l1++) {
+      var s1 = tSeries[l1];
+      svg.push('<line x1="' + fx(legRow1X) + '" y1="42.5" x2="' + fx(legRow1X + 13) + '" y2="42.5" stroke="' + s1.color + '" stroke-width="2.2" />');
+      svg.push('<text x="' + fx(legRow1X + 16) + '" y="45.8" font-family="var(--font-sans)" font-size="8.4" fill="var(--chart-muted)">' + escXml(s1.label) + '</text>');
+      legRow1X += 20 + estimateTextWidth(s1.label, 8.4) + 12;
+    }
+    var legRow2X = rBoxX + 14;
+    for (var l2 = 3; l2 < tSeries.length; l2++) {
+      var s2 = tSeries[l2];
+      svg.push('<line x1="' + fx(legRow2X) + '" y1="55.5" x2="' + fx(legRow2X + 13) + '" y2="55.5" stroke="' + s2.color + '" stroke-width="' + (s2.dash ? '1.9' : '2.2') + '" ' +
+        (s2.dash ? 'stroke-dasharray="' + s2.dash + '" ' : '') + '/>');
+      svg.push('<text x="' + fx(legRow2X + 16) + '" y="58.8" font-family="var(--font-sans)" font-size="8.4" fill="var(--chart-muted)">' + escXml(s2.label) + '</text>');
+      legRow2X += 20 + estimateTextWidth(s2.label, 8.4) + 12;
+    }
+    svg.push('<line x1="' + fx(legRow2X) + '" y1="55.5" x2="' + fx(legRow2X + 13) + '" y2="55.5" stroke="var(--color-fail)" stroke-width="1.4" stroke-dasharray="4,2" />');
+    svg.push('<text x="' + fx(legRow2X + 16) + '" y="58.8" font-family="var(--font-mono)" font-size="8.2" fill="var(--color-fail)">1.0x 基线</text>');
+
+    svg.push('<rect x="' + rPlotX + '" y="' + rPlotY + '" width="' + rPlotW + '" height="' + rPlotH +
+      '" rx="4" fill="var(--chart-bg)" stroke="var(--chart-grid)" stroke-width="1" />');
+
+    var pts = Array.isArray(sweep.points) ? sweep.points : [];
+    var nPts = pts.length;
+
+    if (nPts > 0) {
+      var minVal = 0.5;
+      var maxVal = Math.max(2.0, pRef * 1.15);
+      for (var pi = 0; pi < nPts; pi++) {
+        for (var si = 0; si < tSeries.length; si++) {
+          var v = pts[pi][tSeries[si].key];
+          if (typeof v === 'number' && isFinite(v) && v > 0) {
+            if (v < minVal) minVal = v;
+            if (v > maxVal) maxVal = v;
+          }
+        }
+      }
+      var yLogLo = Math.max(0.1, minVal * 0.72);
+      var yLogHi = Math.min(256, maxVal * 1.25);
+      if (!isFinite(yLogHi) || yLogHi <= yLogLo * 1.1) yLogHi = yLogLo * 10;
+      var logLo = safeLog10(yLogLo);
+      var logHi = safeLog10(yLogHi);
+
+      var nMin = safePos(pts[0].N, 4096);
+      var nMax = safePos(pts[nPts - 1].N, 2097152);
+      var logNMin = safeLog10(nMin);
+      var logNMax = safeLog10(Math.max(nMax, nMin * 2));
+
+      function rxOfN(nVal) {
+        var cn = clamp(safePos(nVal, nMin), nMin, nMax);
+        return rPlotX + ((safeLog10(cn) - logNMin) / (logNMax - logNMin)) * rPlotW;
+      }
+      function ryOfV(val) {
+        var cv = clamp(safePos(val, yLogLo), yLogLo, yLogHi);
+        return rPlotY + rPlotH - ((safeLog10(cv) - logLo) / (logHi - logLo)) * rPlotH;
+      }
+
+      // Shade < 1.0x slowdown zone
+      var yOne = ryOfV(1.0);
+      if (yOne < rPlotY + rPlotH) {
+        svg.push('<rect x="' + rPlotX + '" y="' + fx(yOne) + '" width="' + rPlotW + '" height="' + fx(rPlotY + rPlotH - yOne) +
+          '" fill="var(--color-fail)" fill-opacity="0.06" />');
+      }
+
+      // Y gridlines
+      var rYTicks = getLogTicks(yLogLo, yLogHi);
+      for (var ryi = 0; ryi < rYTicks.length; ryi++) {
+        var ryv = rYTicks[ryi];
+        var ryp = ryOfV(ryv);
+        svg.push('<line x1="' + rPlotX + '" y1="' + fx(ryp) + '" x2="' + (rPlotX + rPlotW) + '" y2="' + fx(ryp) +
+          '" stroke="var(--chart-grid)" stroke-width="0.8" stroke-dasharray="2,3" />');
+        svg.push('<text x="' + (rPlotX - 6) + '" y="' + fx(ryp + 3.2) +
+          '" text-anchor="end" font-family="var(--font-mono)" font-size="8.6" fill="var(--chart-muted)">' +
+          escXml(fmtTick(ryv) + 'x') + '</text>');
+      }
+
+      // X gridlines & labels
+      for (var rxi = 0; rxi < nPts; rxi++) {
+        var rxp = rxOfN(pts[rxi].N);
+        svg.push('<line x1="' + fx(rxp) + '" y1="' + rPlotY + '" x2="' + fx(rxp) + '" y2="' + (rPlotY + rPlotH) +
+          '" stroke="var(--chart-grid)" stroke-width="0.8" stroke-dasharray="2,3" />');
+        svg.push('<text x="' + fx(rxp) + '" y="' + (rPlotY + rPlotH + 15) +
+          '" text-anchor="middle" font-family="var(--font-mono)" font-size="8.4" fill="var(--chart-muted)">' +
+          escXml(pts[rxi].label) + '</text>');
+      }
+
+      // Ideal linear P_ref ceiling
+      if (pRef >= yLogLo && pRef <= yLogHi) {
+        var yIdeal = ryOfV(pRef);
+        svg.push('<line x1="' + rPlotX + '" y1="' + fx(yIdeal) + '" x2="' + (rPlotX + rPlotW) + '" y2="' + fx(yIdeal) +
+          '" stroke="var(--color-pass)" stroke-width="1.1" stroke-dasharray="3,3" stroke-opacity="0.55" />');
+        svg.push('<text x="' + (rPlotX + rPlotW - 4) + '" y="' + fx(Math.max(rPlotY + 10, yIdeal - 4)) +
+          '" text-anchor="end" font-family="var(--font-mono)" font-size="7.8" font-weight="600" fill="var(--color-pass)">' +
+          escXml('理想线性 ' + fmtTick(pRef) + 'x') + '</text>');
+      }
+
+      // 1.0x reference line
+      svg.push('<line x1="' + rPlotX + '" y1="' + fx(yOne) + '" x2="' + (rPlotX + rPlotW) + '" y2="' + fx(yOne) +
+        '" stroke="var(--color-fail)" stroke-width="1.5" stroke-dasharray="5,3" />');
+      svg.push('<text x="' + (rPlotX + 5) + '" y="' + fx(yOne - 4) +
+        '" font-family="var(--font-mono)" font-size="8.2" font-weight="700" fill="var(--color-fail)">1.0x 无加速基线</text>');
+
+      // Active N vertical cursor
+      var curN = safePos(cfg.N, 1048576);
+      if (curN >= nMin && curN <= nMax) {
+        var cnx = rxOfN(curN);
+        svg.push('<line x1="' + fx(cnx) + '" y1="' + rPlotY + '" x2="' + fx(cnx) + '" y2="' + (rPlotY + rPlotH) +
+          '" stroke="var(--color-pass)" stroke-width="1.6" stroke-opacity="0.72" />');
+      }
+
+      // Draw 5 curves
+      for (var sci = 0; sci < tSeries.length; sci++) {
+        var sc = tSeries[sci];
+        var dStr = '';
+        var started = false;
+        for (var pk = 0; pk < nPts; pk++) {
+          var pv = pts[pk][sc.key];
+          if (typeof pv !== 'number' || !isFinite(pv) || pv <= 0) continue;
+          dStr += (!started ? 'M ' : ' L ') + fx(rxOfN(pts[pk].N)) + ' ' + fx(ryOfV(pv));
+          started = true;
+        }
+        if (dStr) {
+          svg.push('<path d="' + dStr + '" fill="none" stroke="' + sc.color + '" stroke-width="' +
+            (sc.dash ? '2.0' : '2.3') + '" ' + (sc.dash ? 'stroke-dasharray="' + sc.dash + '" ' : '') + '/>');
+        }
+      }
+
+      // Dots & interactive hover bands
+      var bandWR = nPts > 1 ? (rPlotW / (nPts - 1)) : 36;
+      for (var hi = 0; hi < nPts; hi++) {
+        var hp = pts[hi];
+        var hx = rxOfN(hp.N);
+        for (var di = 0; di < tSeries.length; di++) {
+          var dv = hp[tSeries[di].key];
+          if (typeof dv === 'number' && isFinite(dv) && dv > 0) {
+            svg.push('<circle cx="' + fx(hx) + '" cy="' + fx(ryOfV(dv)) + '" r="3.0" fill="' + tSeries[di].color +
+              '" stroke="var(--chart-bg)" stroke-width="1.0" />');
+          }
+        }
+        var rHideSuVal = (typeof hp.train_r_hide_bwd_su === 'number' && isFinite(hp.train_r_hide_bwd_su))
+          ? (fmtCompact(hp.train_r_hide_bwd_su) + 'x') : '--';
+        var pTtRows = [
+          ['TP+SP (Scale-Up)', fmtNum(hp.train_tp_su_x, 2) + 'x'],
+          ['ZigZag (Scale-Up)', fmtNum(hp.train_zigzag_su_x, 2) + 'x'],
+          ['USP (Scale-Up)', fmtNum(hp.train_usp_su_x, 2) + 'x'],
+          ['MagiSparse (Scale-Up)', fmtNum(hp.train_sparse_su_x, 2) + 'x'],
+          ['ZigZag (RDMA)', fmtNum(hp.train_zigzag_rdma_x, 2) + 'x'],
+          ['ZigZag SU 反向掩盖 R_bwd', rHideSuVal]
+        ];
+        svg.push('<rect x="' + fx(Math.max(rPlotX, hx - bandWR / 2)) + '" y="' + rPlotY +
+          '" width="' + fx(Math.min(bandWR, rPlotW)) + '" height="' + rPlotH + '" fill="transparent"' +
+          ttAttrs('训练上下文 N = ' + hp.label + ' (P=' + pRef + ')', pTtRows) + ' />');
+      }
+    } else {
+      svg.push('<text x="' + fx(rPlotX + rPlotW / 2) + '" y="' + fx(rPlotY + rPlotH / 2) +
+        '" text-anchor="middle" font-family="var(--font-sans)" font-size="11" fill="var(--chart-muted)">等待训练并行扩展仿真数据...</text>');
+    }
+
+    var recSuName = (tp.recommended_strategy && tp.recommended_strategy.scale_up && tp.recommended_strategy.scale_up.label)
+      ? String(tp.recommended_strategy.scale_up.label) : 'ZigZag';
+    var recRdmaName = (tp.recommended_strategy && tp.recommended_strategy.scale_out && tp.recommended_strategy.scale_out.label)
+      ? String(tp.recommended_strategy.scale_out.label) : 'MagiSparse';
+    var domainTag = tp.crosses_scale_up_domain ? (' | 跨节点 Domain=' + safePos(tp.scale_up_domain_size, 8)) : '';
+    var trainBotNote = '推荐: SU ' + recSuName + ' / RDMA ' + recRdmaName + domainTag;
+    var trainBotEst = estimateTextWidth(trainBotNote, 8.5);
+    var trainBotFs = trainBotEst > rBoxW - 22 ? String(Math.max(6.8, Number((8.5 * (rBoxW - 24) / Math.max(1, trainBotEst)).toFixed(1)))) : '8.5';
+
+    svg.push('<text x="' + fx(rPlotX + rPlotW / 2) + '" y="376" text-anchor="middle" font-family="var(--font-sans)" font-size="9.4" font-weight="600" fill="var(--chart-muted)">上下文长度 N (Log Scale)</text>');
+    svg.push('<text x="' + fx(rPlotX + rPlotW / 2) + '" y="398" text-anchor="middle" font-family="var(--font-mono)" font-size="' + trainBotFs + '" font-weight="600" fill="var(--chart-text)">' +
+      escXml(trainBotNote) + '</text>');
+    svg.push('<text x="' + (rBoxX + 16) + '" y="' + fx(rPlotY + rPlotH / 2) + '" text-anchor="middle" transform="rotate(-90 ' +
+      (rBoxX + 16) + ' ' + fx(rPlotY + rPlotH / 2) + ')" font-family="var(--font-sans)" font-size="9.4" font-weight="600" fill="var(--chart-muted)">训练净加速比 (x, Log)</text>');
+
+    svg.push('</svg>');
+    container.innerHTML = svg.join('');
+    bindTooltips(container, tooltipEl);
+  }
+
+  // ===========================================================================
+  // 7c. renderParallelScalingPdDisagg(container, result, parallelSweep, tooltipEl)
+  //     Mode: 'pd_disagg' - PD Disaggregation KV-Transfer & TTFT Overlap Chart
+  // ===========================================================================
+  function renderParallelScalingPdDisagg(container, result, parallelSweep, tooltipEl) {
+    if (!container || !result) return;
+
+    var cfg = result.cfg || {};
+    var hw = result.hw || {};
+    var pd = result.pd_disagg || {};
+    var sweep = parallelSweep;
+    if (!sweep || !Array.isArray(sweep.points) || sweep.points.length === 0) {
+      if (ns.Engine && typeof ns.Engine.sweepParallelContext === 'function') {
+        sweep = ns.Engine.sweepParallelContext(cfg, hw);
+      } else {
+        sweep = { points: [] };
+      }
+    }
+
+    var ssdActive = Boolean(cfg.ssd_offload);
+    var ttftMs = safePos(pd.ttft_prefill_ms, 1);
+    var tSuMs = safePos(pd.t_xfer_scaleup_ms, 0.01);
+    var t800Ms = safePos(pd.t_xfer_rdma_800g_ms, 0.01);
+    var t400Ms = safePos(pd.t_xfer_rdma_400g_ms, 0.01);
+    var tActRdmaMs = safePos(pd.t_xfer_rdma_ms, 0.01);
+    var tPcieMs = safePos(pd.t_xfer_pcie_ms, 0.01);
+    var pipeRdmaMs = Math.max(0, safeNum(pd.t_exposed_pipeline_rdma_ms, 0));
+    var pipeSuMs = Math.max(0, safeNum(pd.t_exposed_pipeline_scaleup_ms, 0));
+    var tailMs = Math.max(0, safeNum(pd.mflashkv_tail_warmup_t_rdma_ms, 0));
+    var tailMib = Math.max(0, safeNum(pd.mflashkv_tail_warmup_mib, 0));
+    var kvGib = Math.max(0, safeNum(pd.kv_transfer_gib_per_req, 0));
+    var kvBytesPerTok = safePos(pd.kv_bytes_per_tok_model, 1);
+    var rdmaProto = String(pd.scale_out_proto || 'RDMA');
+    var rdmaBwEff = safePos(pd.scale_out_bw_eff_gbs, 40);
+    var suBwEff = safePos(pd.scale_up_bw_eff_gbs, 200);
+    var pToDRatio = String(pd.recommended_p_to_d_ratio || '--');
+
+    var W = 920;
+    var H = 420;
+    var svg = [];
+    svg.push('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H +
+      '" role="img" aria-label="PD 分离 KV 传输耗时与 TTFT 流水线重叠图">');
+    svg.push('<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="var(--chart-bg)" />');
+
+    // =========================================================================
+    // LEFT PANEL (x: 10..480): Per-Request KV Transfer Fabrics vs Prefill TTFT
+    // =========================================================================
+    var lX = 10;
+    var lW = 470;
+    var lPlotX = 62;
+    var lPlotY = 64;
+    var lPlotW = 404;
+    var lPlotH = 278;
+
+    svg.push('<rect x="' + lX + '" y="10" width="' + lW + '" height="400" rx="8" fill="var(--chart-surface)" stroke="var(--chart-grid)" stroke-width="1" />');
+    svg.push('<text x="22" y="29" font-family="var(--font-sans)" font-size="11.2" font-weight="700" fill="var(--chart-text)">' +
+      escXml('PD 单请求 KV 传输 vs Prefill TTFT (' + fmtCompact(kvGib) + ' GiB/req)') + '</text>');
+
+    // Legend row
+    var legX = 22;
+    svg.push('<rect x="' + legX + '" y="40" width="9" height="8" rx="1.5" fill="var(--chart-c1)" />');
+    svg.push('<text x="' + (legX + 12) + '" y="47.5" font-family="var(--font-sans)" font-size="8.4" fill="var(--chart-muted)">Blocking 传输</text>');
+    legX += 84;
+    svg.push('<rect x="' + legX + '" y="40" width="9" height="8" rx="1.5" fill="var(--chart-c6)" />');
+    svg.push('<text x="' + (legX + 12) + '" y="47.5" font-family="var(--font-sans)" font-size="8.4" fill="var(--chart-muted)">流水线暴露</text>');
+    legX += 72;
+    if (ssdActive && tailMs > 0) {
+      svg.push('<rect x="' + legX + '" y="40" width="9" height="8" rx="1.5" fill="var(--chart-c3)" />');
+      svg.push('<text x="' + (legX + 12) + '" y="47.5" font-family="var(--font-sans)" font-size="8.4" fill="var(--chart-muted)">MFlashKV 尾窗</text>');
+      legX += 90;
+    }
+    svg.push('<line x1="' + legX + '" y1="44" x2="' + (legX + 14) + '" y2="44" stroke="var(--chart-c5)" stroke-width="1.6" stroke-dasharray="4,2" />');
+    svg.push('<text x="' + (legX + 18) + '" y="47.5" font-family="var(--font-sans)" font-size="8.4" fill="var(--chart-c5)">Prefill TTFT</text>');
+
+    svg.push('<rect x="' + lPlotX + '" y="' + lPlotY + '" width="' + lPlotW + '" height="' + lPlotH +
+      '" rx="4" fill="var(--chart-bg)" stroke="var(--chart-grid)" stroke-width="1" />');
+
+    var pdBars = [
+      {
+        id: 'scale_up', label: 'Scale-Up', sub: fmtCompact(suBwEff) + ' GB/s',
+        val: tSuMs, pipeVal: pipeSuMs, showPipe: true,
+        color: 'var(--chart-c1)', isActive: false, isRef: false,
+        ttExtra: [['层间流水线暴露', pipeSuMs > 0.01 ? fmtMsShort(pipeSuMs) : '0 ms (完全掩盖于 TTFT)']]
+      },
+      {
+        id: 'rdma_800g', label: 'RDMA 800G', sub: '80 GB/s eff',
+        val: t800Ms, pipeVal: null, showPipe: false,
+        color: 'var(--chart-c2)', isActive: false, isRef: false,
+        ttExtra: [['等效链路', 'IB XDR / RoCEv2 800G (80% eff)']]
+      },
+      {
+        id: 'rdma_400g', label: 'RDMA 400G', sub: '40 GB/s eff',
+        val: t400Ms, pipeVal: null, showPipe: false,
+        color: 'var(--chart-c4)', isActive: false, isRef: false,
+        ttExtra: [['等效链路', 'IB NDR / RoCEv2 400G (80% eff)']]
+      },
+      {
+        id: 'active_rdma', label: 'Active RDMA', sub: rdmaProto.length > 11 ? rdmaProto.slice(0, 11) : rdmaProto,
+        val: tActRdmaMs, pipeVal: pipeRdmaMs, showPipe: true,
+        color: tActRdmaMs > ttftMs ? 'var(--chart-c6)' : 'var(--chart-c1)', isActive: true, isRef: false,
+        ttExtra: [
+          ['当前 Scale-Out 协议', rdmaProto + ' (' + fmtCompact(rdmaBwEff) + ' GB/s eff)'],
+          ['层间流水线暴露', pipeRdmaMs > 0.01 ? (fmtMsShort(pipeRdmaMs) + ' (超出 TTFT 阻断)') : '0 ms (完全被 Prefill 掩盖)']
+        ]
+      },
+      {
+        id: 'pcie', label: 'PCIe', sub: '主机桥接',
+        val: tPcieMs, pipeVal: null, showPipe: false,
+        color: 'var(--chart-axis)', isActive: false, isRef: false,
+        ttExtra: [['链路说明', '无直连 RDMA 时经 PCIe/Host 回落']]
+      }
+    ];
+    if (ssdActive && tailMs > 0) {
+      pdBars.push({
+        id: 'mflashkv_tail', label: 'MFlashKV', sub: 'Tail ' + fmtCompact(tailMib) + 'MiB',
+        val: tailMs, pipeVal: null, showPipe: false,
+        color: 'var(--chart-c3)', isActive: false, isRef: false,
+        ttExtra: [
+          ['SSD 卸载尾窗热启动', fmtCompact(tailMib) + ' MiB -> ' + fmtMsShort(tailMs)],
+          ['较全量 Active RDMA 加速', fmtCompact(tActRdmaMs / safePos(tailMs, 1e-6)) + 'x']
+        ]
+      });
+    }
+    pdBars.push({
+      id: 'prefill_ttft', label: 'Prefill TTFT', sub: 'P:D ' + pToDRatio,
+      val: ttftMs, pipeVal: null, showPipe: false,
+      color: 'var(--chart-c5)', isActive: false, isRef: true,
+      ttExtra: [
+        ['单请求 Prefill TTFT', fmtMsShort(ttftMs)],
+        ['建议 P:D 节点配比', pToDRatio]
+      ]
+    });
+
+    // Compute Log-Y bounds across all positive values
+    var pdMinVal = Infinity;
+    var pdMaxVal = 1;
+    for (var bi = 0; bi < pdBars.length; bi++) {
+      var bv = pdBars[bi].val;
+      if (typeof bv === 'number' && isFinite(bv) && bv > 0) {
+        if (bv < pdMinVal) pdMinVal = bv;
+        if (bv > pdMaxVal) pdMaxVal = bv;
+      }
+      var pvBar = pdBars[bi].pipeVal;
+      if (typeof pvBar === 'number' && isFinite(pvBar) && pvBar > 0.01) {
+        if (pvBar < pdMinVal) pdMinVal = pvBar;
+        if (pvBar > pdMaxVal) pdMaxVal = pvBar;
+      }
+    }
+    if (!isFinite(pdMinVal) || pdMinVal <= 0) pdMinVal = 0.1;
+    var lLogLo = Math.max(0.05, pdMinVal * 0.32);
+    var lLogHi = Math.max(lLogLo * 10, pdMaxVal * 2.6);
+    var lLogMin = safeLog10(lLogLo);
+    var lLogMax = safeLog10(lLogHi);
+
+    function lyOf(val) {
+      var cv = clamp(safePos(val, lLogLo), lLogLo, lLogHi);
+      return lPlotY + lPlotH - ((safeLog10(cv) - lLogMin) / (lLogMax - lLogMin)) * lPlotH;
+    }
+
+    // Horizontal Log-Y gridlines
+    var lYTicks = getLogTicks(lLogLo, lLogHi);
+    for (var lyi = 0; lyi < lYTicks.length; lyi++) {
+      var lyv = lYTicks[lyi];
+      var lyp = lyOf(lyv);
+      svg.push('<line x1="' + lPlotX + '" y1="' + fx(lyp) + '" x2="' + (lPlotX + lPlotW) + '" y2="' + fx(lyp) +
+        '" stroke="var(--chart-grid)" stroke-width="0.8" stroke-dasharray="2,3" />');
+      svg.push('<text x="' + (lPlotX - 6) + '" y="' + fx(lyp + 3.2) +
+        '" text-anchor="end" font-family="var(--font-mono)" font-size="8.4" fill="var(--chart-muted)">' +
+        escXml(fmtMsTick(lyv)) + '</text>');
+    }
+
+    // Draw vertical fabric bars
+    var pdSlotW = lPlotW / pdBars.length;
+    var pdBarW = Math.min(36, pdSlotW - 16);
+    var yBottom = lPlotY + lPlotH;
+
+    for (var bIdx = 0; bIdx < pdBars.length; bIdx++) {
+      var bar = pdBars[bIdx];
+      var slotX = lPlotX + bIdx * pdSlotW;
+      var cx = slotX + pdSlotW / 2.0;
+      var hasPipeBar = Boolean(bar.showPipe && typeof bar.pipeVal === 'number' && isFinite(bar.pipeVal) && bar.pipeVal > 0.01);
+      var pctOfTtft = (bar.val / ttftMs) * 100.0;
+
+      var barTtRows = [
+        ['阻塞传输 / 耗时', fmtMsShort(bar.val)],
+        ['占 Prefill TTFT', bar.isRef ? '100.0% (基准)' : (fmtNum(pctOfTtft, 1) + '%')],
+        ['单请求 KV 总量', fmtCompact(kvGib) + ' GiB (' + fmtCompact(kvBytesPerTok / 1024) + ' KiB/tok)']
+      ];
+      for (var exi = 0; exi < bar.ttExtra.length; exi++) {
+        barTtRows.push(bar.ttExtra[exi]);
+      }
+
+      svg.push('<g' + ttAttrs(bar.label + ' (' + bar.sub + ')', barTtRows) + '>');
+      if (bar.isActive) {
+        var actCol = bar.val > ttftMs ? 'var(--color-fail)' : 'var(--chart-c1)';
+        svg.push('<rect x="' + fx(slotX + 3) + '" y="' + (lPlotY + 2) + '" width="' + fx(pdSlotW - 6) + '" height="' + (lPlotH - 2) +
+          '" rx="4" fill="' + actCol + '" fill-opacity="0.06" stroke="' + actCol + '" stroke-opacity="0.42" stroke-width="1.1" />');
+      }
+
+      if (hasPipeBar) {
+        var subW = Math.max(10, (pdBarW - 2) / 2.0);
+        var xMain = cx - subW - 1;
+        var xPipe = cx + 1;
+        var yMain = lyOf(bar.val);
+        var yPipe = lyOf(bar.pipeVal);
+        var hMain = Math.max(3, yBottom - yMain);
+        var hPipe = Math.max(3, yBottom - yPipe);
+        svg.push('<rect x="' + fx(xMain) + '" y="' + fx(yBottom - hMain) + '" width="' + fx(subW) + '" height="' + fx(hMain) +
+          '" rx="2" fill="' + bar.color + '" fill-opacity="0.88" />');
+        svg.push('<rect x="' + fx(xPipe) + '" y="' + fx(yBottom - hPipe) + '" width="' + fx(subW) + '" height="' + fx(hPipe) +
+          '" rx="2" fill="var(--chart-c6)" fill-opacity="0.92" stroke="var(--chart-bg)" stroke-width="0.6" />');
+        var topYBoth = Math.min(yBottom - hMain, yBottom - hPipe);
+        svg.push('<text x="' + fx(cx) + '" y="' + fx(Math.max(lPlotY + 10, topYBoth - 14)) +
+          '" text-anchor="middle" font-family="var(--font-mono)" font-size="7.6" font-weight="700" fill="' + bar.color + '">' +
+          escXml(fmtMsShort(bar.val)) + '</text>');
+        svg.push('<text x="' + fx(cx) + '" y="' + fx(Math.max(lPlotY + 19, topYBoth - 4)) +
+          '" text-anchor="middle" font-family="var(--font-mono)" font-size="7.2" font-weight="700" fill="var(--chart-c6)">' +
+          escXml('露' + fmtMsShort(bar.pipeVal)) + '</text>');
+      } else {
+        var bx = cx - pdBarW / 2.0;
+        var yBar = lyOf(bar.val);
+        var hBar = Math.max(3, yBottom - yBar);
+        svg.push('<rect x="' + fx(bx) + '" y="' + fx(yBottom - hBar) + '" width="' + fx(pdBarW) + '" height="' + fx(hBar) +
+          '" rx="2" fill="' + bar.color + '" fill-opacity="' + (bar.isRef ? '0.82' : '0.88') + '" />');
+        var topValY = Math.max(lPlotY + 11, yBottom - hBar - 5);
+        svg.push('<text x="' + fx(cx) + '" y="' + fx(topValY) +
+          '" text-anchor="middle" font-family="var(--font-mono)" font-size="7.8" font-weight="700" fill="' +
+          (bar.isRef ? 'var(--chart-c5)' : 'var(--chart-text)') + '">' + escXml(fmtMsShort(bar.val)) + '</text>');
+        // If Active RDMA is 100% hidden by layer pipelining, show green Pipe 0ms pill without overlapping value text
+        if (bar.showPipe && bar.isActive) {
+          var pillW = Math.min(pdSlotW - 8, 46);
+          var pillY = (topValY >= lPlotY + 25) ? (topValY - 22) : Math.min(yBottom - 16, yBottom - hBar + 6);
+          svg.push('<rect x="' + fx(cx - pillW / 2) + '" y="' + fx(pillY) + '" width="' + fx(pillW) + '" height="12" rx="6" fill="var(--chart-bg)" fill-opacity="0.92" stroke="var(--color-pass)" stroke-opacity="0.7" stroke-width="0.9" />');
+          svg.push('<text x="' + fx(cx) + '" y="' + fx(pillY + 8.6) + '" text-anchor="middle" font-family="var(--font-mono)" font-size="6.9" font-weight="700" fill="var(--color-pass)">Pipe 0ms</text>');
+        }
+      }
+      svg.push('</g>');
+
+      // X-axis 2-line bar labels
+      var lblFs = pdBars.length >= 7 ? '7.5' : '8.1';
+      svg.push('<text x="' + fx(cx) + '" y="' + (lPlotY + lPlotH + 14) +
+        '" text-anchor="middle" font-family="var(--font-mono)" font-size="' + lblFs + '" font-weight="' + (bar.isActive || bar.isRef ? '700' : '600') +
+        '" fill="' + (bar.isActive ? 'var(--chart-c1)' : (bar.isRef ? 'var(--chart-c5)' : 'var(--chart-text)')) + '">' +
+        escXml(bar.label) + '</text>');
+      svg.push('<text x="' + fx(cx) + '" y="' + (lPlotY + lPlotH + 26) +
+        '" text-anchor="middle" font-family="var(--font-sans)" font-size="7.4" fill="var(--chart-muted)">' +
+        escXml(bar.sub) + '</text>');
+    }
+
+    // Horizontal Prefill TTFT dashed threshold line
+    var yTtft = lyOf(ttftMs);
+    svg.push('<line x1="' + lPlotX + '" y1="' + fx(yTtft) + '" x2="' + (lPlotX + lPlotW) + '" y2="' + fx(yTtft) +
+      '" stroke="var(--chart-c5)" stroke-width="1.5" stroke-dasharray="5,3" />');
+    var ttftBadgeTxt = 'TTFT ' + fmtMsShort(ttftMs);
+    var ttftBadgeW = Math.max(58, estimateTextWidth(ttftBadgeTxt, 7.8) + 10);
+    svg.push('<rect x="' + fx(lPlotX + 4) + '" y="' + fx(clamp(yTtft - 15, lPlotY + 2, lPlotY + lPlotH - 16)) +
+      '" width="' + fx(ttftBadgeW) + '" height="13.5" rx="3" fill="var(--chart-bg)" fill-opacity="0.92" stroke="var(--chart-c5)" stroke-opacity="0.6" stroke-width="0.8" />');
+    svg.push('<text x="' + fx(lPlotX + 4 + ttftBadgeW / 2) + '" y="' + fx(clamp(yTtft - 5.5, lPlotY + 11.5, lPlotY + lPlotH - 6.5)) +
+      '" text-anchor="middle" font-family="var(--font-mono)" font-size="7.8" font-weight="700" fill="var(--chart-c5)">' +
+      escXml(ttftBadgeTxt) + '</text>');
+
+    svg.push('<text x="18" y="' + fx(lPlotY + lPlotH / 2) + '" text-anchor="middle" transform="rotate(-90 18 ' +
+      fx(lPlotY + lPlotH / 2) + ')" font-family="var(--font-sans)" font-size="9.4" font-weight="600" fill="var(--chart-muted)">传输 / TTFT 耗时 (Log Scale)</text>');
+
+    var lPdFoot = 'Active RDMA: Blocking ' + fmtMsShort(tActRdmaMs) + ' | 流水线暴露 ' +
+      (pipeRdmaMs > 0.01 ? fmtMsShort(pipeRdmaMs) : '0ms (全掩盖)') +
+      (ssdActive && tailMs > 0 ? (' | MFlashKV ' + fmtMsShort(tailMs)) : (' | P:D ' + pToDRatio));
+    var lPdFootEst = estimateTextWidth(lPdFoot, 8.3);
+    var lPdFootFs = lPdFootEst > lW - 24 ? String(Math.max(6.8, Number((8.3 * (lW - 26) / Math.max(1, lPdFootEst)).toFixed(1)))) : '8.3';
+    svg.push('<text x="' + fx(lX + lW / 2) + '" y="398" text-anchor="middle" font-family="var(--font-mono)" font-size="' + lPdFootFs + '" font-weight="600" fill="var(--chart-text)">' +
+      escXml(lPdFoot) + '</text>');
+
+    // =========================================================================
+    // RIGHT PANEL (x: 492..910): 4K -> 2M KV-Transfer Growth & Arch Compression
+    // =========================================================================
+    var rBoxX = 492;
+    var rBoxW = 418;
+    var rPlotX = rBoxX + 50;
+    var rPlotY = 68;
+    var rPlotW = rBoxW - 96;
+    var rPlotH = 274;
+
+    svg.push('<rect x="' + rBoxX + '" y="10" width="' + rBoxW + '" height="400" rx="8" fill="var(--chart-surface)" stroke="var(--chart-grid)" stroke-width="1" />');
+    svg.push('<text x="' + (rBoxX + 14) + '" y="29" font-family="var(--font-sans)" font-size="11.2" font-weight="700" fill="var(--chart-text)">' +
+      escXml('4K-2M KV 传输增长与架构压缩优势 (' + rdmaProto + ')') + '</text>');
+
+    // Reference KV bytes/tok calibrated to Engine presets (MHA-64, GQA-8, MLA-V3, CSA2)
+    var isCompressedArch = kvBytesPerTok < 100000;
+    var refArchLines = isCompressedArch
+      ? [
+          { label: 'MHA-64 RDMA', bpt: 1966080, color: 'var(--chart-axis)' },
+          { label: 'GQA-8 RDMA', bpt: 139264, color: 'var(--chart-c3)' }
+        ]
+      : [
+          { label: 'MLA-V3 RDMA', bpt: 35136, color: 'var(--chart-c2)' },
+          { label: 'CSA2 RDMA', bpt: 892.578125, color: 'var(--chart-c5)' }
+        ];
+
+    // 2-row compact legend
+    var rLeg1X = rBoxX + 14;
+    svg.push('<line x1="' + fx(rLeg1X) + '" y1="42.5" x2="' + fx(rLeg1X + 13) + '" y2="42.5" stroke="var(--chart-c6)" stroke-width="2.3" />');
+    svg.push('<text x="' + fx(rLeg1X + 16) + '" y="45.8" font-family="var(--font-sans)" font-size="8.3" fill="var(--chart-muted)">Active RDMA</text>');
+    rLeg1X += 92;
+    svg.push('<line x1="' + fx(rLeg1X) + '" y1="42.5" x2="' + fx(rLeg1X + 13) + '" y2="42.5" stroke="var(--chart-c1)" stroke-width="2.3" />');
+    svg.push('<text x="' + fx(rLeg1X + 16) + '" y="45.8" font-family="var(--font-sans)" font-size="8.3" fill="var(--chart-muted)">Scale-Up</text>');
+    rLeg1X += 72;
+    svg.push('<line x1="' + fx(rLeg1X) + '" y1="42.5" x2="' + fx(rLeg1X + 13) + '" y2="42.5" stroke="var(--chart-c4)" stroke-width="1.8" stroke-dasharray="4,2" />');
+    svg.push('<text x="' + fx(rLeg1X + 16) + '" y="45.8" font-family="var(--font-mono)" font-size="8.2" fill="var(--chart-c4)">Xfer/TTFT % (右轴)</text>');
+
+    var rLeg2X = rBoxX + 14;
+    for (var rf = 0; rf < refArchLines.length; rf++) {
+      var ra = refArchLines[rf];
+      svg.push('<line x1="' + fx(rLeg2X) + '" y1="55.5" x2="' + fx(rLeg2X + 13) + '" y2="55.5" stroke="' + ra.color + '" stroke-width="1.4" stroke-dasharray="2,3" />');
+      svg.push('<text x="' + fx(rLeg2X + 16) + '" y="58.8" font-family="var(--font-mono)" font-size="8.0" fill="var(--chart-muted)">' + escXml(ra.label + ' 参考') + '</text>');
+      rLeg2X += 18 + estimateTextWidth(ra.label + ' 参考', 8.0) + 14;
+    }
+
+    svg.push('<rect x="' + rPlotX + '" y="' + rPlotY + '" width="' + rPlotW + '" height="' + rPlotH +
+      '" rx="4" fill="var(--chart-bg)" stroke="var(--chart-grid)" stroke-width="1" />');
+
+    var pts = Array.isArray(sweep.points) ? sweep.points : [];
+    var nPts = pts.length;
+
+    if (nPts > 0) {
+      var minMs = Infinity;
+      var maxMs = 1;
+      var minPct = Infinity;
+      var maxPct = 10;
+      for (var pi = 0; pi < nPts; pi++) {
+        var vRdma = pts[pi].pd_xfer_rdma_ms;
+        var vSu = pts[pi].pd_xfer_su_ms;
+        var vPct = pts[pi].pd_xfer_pct_ttft;
+        if (typeof vRdma === 'number' && isFinite(vRdma) && vRdma > 0) {
+          if (vRdma < minMs) minMs = vRdma;
+          if (vRdma > maxMs) maxMs = vRdma;
+        }
+        if (typeof vSu === 'number' && isFinite(vSu) && vSu > 0) {
+          if (vSu < minMs) minMs = vSu;
+          if (vSu > maxMs) maxMs = vSu;
+        }
+        if (typeof vPct === 'number' && isFinite(vPct) && vPct > 0) {
+          if (vPct < minPct) minPct = vPct;
+          if (vPct > maxPct) maxPct = vPct;
+        }
+        // Include reference curves in bounds so compression gap is visibly plotted
+        for (var rfi = 0; rfi < refArchLines.length; rfi++) {
+          var refMsVal = (refArchLines[rfi].bpt * safePos(pts[pi].N, 4096)) / (rdmaBwEff * 1e6);
+          if (isFinite(refMsVal) && refMsVal > 0) {
+            if (refMsVal < minMs) minMs = refMsVal;
+            if (refMsVal > maxMs) maxMs = refMsVal;
+          }
+        }
+      }
+      if (!isFinite(minMs) || minMs <= 0) minMs = 0.05;
+      var msLo = Math.max(0.02, minMs * 0.55);
+      var msHi = Math.max(msLo * 10, maxMs * 1.8);
+      var logMsLo = safeLog10(msLo);
+      var logMsHi = safeLog10(msHi);
+
+      var pctLo = Math.max(0.01, Math.min(0.1, isFinite(minPct) ? minPct * 0.5 : 0.1));
+      var pctHi = Math.min(10000, Math.max(120, isFinite(maxPct) ? maxPct * 2.0 : 120));
+      var logPctLo = safeLog10(pctLo);
+      var logPctHi = safeLog10(pctHi);
+
+      var nMin = safePos(pts[0].N, 4096);
+      var nMax = safePos(pts[nPts - 1].N, 2097152);
+      var logNMin = safeLog10(nMin);
+      var logNMax = safeLog10(Math.max(nMax, nMin * 2));
+
+      function rxOfN(nVal) {
+        var cn = clamp(safePos(nVal, nMin), nMin, nMax);
+        return rPlotX + ((safeLog10(cn) - logNMin) / (logNMax - logNMin)) * rPlotW;
+      }
+      function ryOfMs(val) {
+        var cv = clamp(safePos(val, msLo), msLo, msHi);
+        return rPlotY + rPlotH - ((safeLog10(cv) - logMsLo) / (logMsHi - logMsLo)) * rPlotH;
+      }
+      function ryOfPct(val) {
+        var cv = clamp(safePos(val, pctLo), pctLo, pctHi);
+        return rPlotY + rPlotH - ((safeLog10(cv) - logPctLo) / (logPctHi - logPctLo)) * rPlotH;
+      }
+
+      // Primary Left Y gridlines (ms)
+      var msTicks = getLogTicks(msLo, msHi);
+      for (var mti = 0; mti < msTicks.length; mti++) {
+        var mtv = msTicks[mti];
+        var mtp = ryOfMs(mtv);
+        svg.push('<line x1="' + rPlotX + '" y1="' + fx(mtp) + '" x2="' + (rPlotX + rPlotW) + '" y2="' + fx(mtp) +
+          '" stroke="var(--chart-grid)" stroke-width="0.8" stroke-dasharray="2,3" />');
+        svg.push('<text x="' + (rPlotX - 6) + '" y="' + fx(mtp + 3.2) +
+          '" text-anchor="end" font-family="var(--font-mono)" font-size="8.2" fill="var(--chart-muted)">' +
+          escXml(fmtMsTick(mtv)) + '</text>');
+      }
+
+      // Secondary Right Y ticks (%TTFT)
+      var pctTickCands = [0.01, 0.1, 1, 10, 100, 1000];
+      for (var pti = 0; pti < pctTickCands.length; pti++) {
+        var ptv = pctTickCands[pti];
+        if (ptv < pctLo * 0.99 || ptv > pctHi * 1.01) continue;
+        var ptp = ryOfPct(ptv);
+        svg.push('<line x1="' + (rPlotX + rPlotW) + '" y1="' + fx(ptp) + '" x2="' + (rPlotX + rPlotW + 4) + '" y2="' + fx(ptp) +
+          '" stroke="var(--chart-c4)" stroke-width="1.0" />');
+        svg.push('<text x="' + (rPlotX + rPlotW + 6) + '" y="' + fx(ptp + 3.0) +
+          '" font-family="var(--font-mono)" font-size="7.8" fill="var(--chart-c4)">' +
+          escXml(fmtPctTick(ptv)) + '</text>');
+      }
+
+      // X gridlines & labels
+      for (var rxi = 0; rxi < nPts; rxi++) {
+        var rxp = rxOfN(pts[rxi].N);
+        svg.push('<line x1="' + fx(rxp) + '" y1="' + rPlotY + '" x2="' + fx(rxp) + '" y2="' + (rPlotY + rPlotH) +
+          '" stroke="var(--chart-grid)" stroke-width="0.8" stroke-dasharray="2,3" />');
+        svg.push('<text x="' + fx(rxp) + '" y="' + (rPlotY + rPlotH + 15) +
+          '" text-anchor="middle" font-family="var(--font-mono)" font-size="8.2" fill="var(--chart-muted)">' +
+          escXml(pts[rxi].label) + '</text>');
+      }
+
+      // Active N vertical cursor
+      var curN = safePos(cfg.N, 1048576);
+      if (curN >= nMin && curN <= nMax) {
+        var cnx = rxOfN(curN);
+        svg.push('<line x1="' + fx(cnx) + '" y1="' + rPlotY + '" x2="' + fx(cnx) + '" y2="' + (rPlotY + rPlotH) +
+          '" stroke="var(--color-pass)" stroke-width="1.6" stroke-opacity="0.72" />');
+      }
+
+      // Reference comparison curves (MHA-64/GQA-8 or MLA-V3/CSA2)
+      for (var rli = 0; rli < refArchLines.length; rli++) {
+        var rLine = refArchLines[rli];
+        var dRef = '';
+        var lastRefY = rPlotY + 12;
+        for (var pk = 0; pk < nPts; pk++) {
+          var rMs = (rLine.bpt * safePos(pts[pk].N, 4096)) / (rdmaBwEff * 1e6);
+          var rPx = rxOfN(pts[pk].N);
+          var rPy = ryOfMs(rMs);
+          dRef += (pk === 0 ? 'M ' : ' L ') + fx(rPx) + ' ' + fx(rPy);
+          lastRefY = rPy;
+        }
+        svg.push('<path d="' + dRef + '" fill="none" stroke="' + rLine.color + '" stroke-width="1.4" stroke-dasharray="2,3" stroke-opacity="0.78" />');
+        svg.push('<text x="' + (rPlotX + rPlotW - 4) + '" y="' + fx(clamp(lastRefY - 4, rPlotY + 10, rPlotY + rPlotH - 4)) +
+          '" text-anchor="end" font-family="var(--font-mono)" font-size="7.4" font-weight="600" fill="' + rLine.color + '">' +
+          escXml(rLine.label) + '</text>');
+      }
+
+      // Primary curves: Active RDMA (ms) & Scale-Up (ms)
+      var pdCurves = [
+        { key: 'pd_xfer_rdma_ms', color: 'var(--chart-c6)', width: '2.4', dash: '' },
+        { key: 'pd_xfer_su_ms', color: 'var(--chart-c1)', width: '2.2', dash: '' }
+      ];
+      for (var pci = 0; pci < pdCurves.length; pci++) {
+        var pc = pdCurves[pci];
+        var dStr = '';
+        var started = false;
+        for (var pk2 = 0; pk2 < nPts; pk2++) {
+          var pv2 = pts[pk2][pc.key];
+          if (typeof pv2 !== 'number' || !isFinite(pv2) || pv2 <= 0) continue;
+          dStr += (!started ? 'M ' : ' L ') + fx(rxOfN(pts[pk2].N)) + ' ' + fx(ryOfMs(pv2));
+          started = true;
+        }
+        if (dStr) {
+          svg.push('<path d="' + dStr + '" fill="none" stroke="' + pc.color + '" stroke-width="' + pc.width + '" />');
+        }
+      }
+
+      // Secondary curve: pd_xfer_pct_ttft (%)
+      var dPct = '';
+      var pctStarted = false;
+      for (var pk3 = 0; pk3 < nPts; pk3++) {
+        var pv3 = pts[pk3].pd_xfer_pct_ttft;
+        if (typeof pv3 !== 'number' || !isFinite(pv3) || pv3 <= 0) continue;
+        dPct += (!pctStarted ? 'M ' : ' L ') + fx(rxOfN(pts[pk3].N)) + ' ' + fx(ryOfPct(pv3));
+        pctStarted = true;
+      }
+      if (dPct) {
+        svg.push('<path d="' + dPct + '" fill="none" stroke="var(--chart-c4)" stroke-width="1.8" stroke-dasharray="4,2" />');
+      }
+
+      // Dots & interactive hover bands
+      var bandWR = nPts > 1 ? (rPlotW / (nPts - 1)) : 36;
+      for (var hi = 0; hi < nPts; hi++) {
+        var hp = pts[hi];
+        var hx = rxOfN(hp.N);
+        if (typeof hp.pd_xfer_rdma_ms === 'number' && isFinite(hp.pd_xfer_rdma_ms) && hp.pd_xfer_rdma_ms > 0) {
+          svg.push('<circle cx="' + fx(hx) + '" cy="' + fx(ryOfMs(hp.pd_xfer_rdma_ms)) +
+            '" r="3.1" fill="var(--chart-c6)" stroke="var(--chart-bg)" stroke-width="1.0" />');
+        }
+        if (typeof hp.pd_xfer_su_ms === 'number' && isFinite(hp.pd_xfer_su_ms) && hp.pd_xfer_su_ms > 0) {
+          svg.push('<circle cx="' + fx(hx) + '" cy="' + fx(ryOfMs(hp.pd_xfer_su_ms)) +
+            '" r="3.0" fill="var(--chart-c1)" stroke="var(--chart-bg)" stroke-width="1.0" />');
+        }
+        if (typeof hp.pd_xfer_pct_ttft === 'number' && isFinite(hp.pd_xfer_pct_ttft) && hp.pd_xfer_pct_ttft > 0) {
+          svg.push('<circle cx="' + fx(hx) + '" cy="' + fx(ryOfPct(hp.pd_xfer_pct_ttft)) +
+            '" r="2.6" fill="var(--chart-c4)" stroke="var(--chart-bg)" stroke-width="0.9" />');
+        }
+        var ref0Ms = (refArchLines[0].bpt * safePos(hp.N, 4096)) / (rdmaBwEff * 1e6);
+        var ref1Ms = (refArchLines[1].bpt * safePos(hp.N, 4096)) / (rdmaBwEff * 1e6);
+        var pTtRows = [
+          ['Active RDMA KV 传输', fmtMsShort(hp.pd_xfer_rdma_ms)],
+          ['Scale-Up KV 传输', fmtMsShort(hp.pd_xfer_su_ms)],
+          ['传输占 TTFT 比例', fmtNum(safeNum(hp.pd_xfer_pct_ttft, 0), 2) + '%'],
+          [refArchLines[0].label + ' 参考', fmtMsShort(ref0Ms)],
+          [refArchLines[1].label + ' 参考', fmtMsShort(ref1Ms)]
+        ];
+        svg.push('<rect x="' + fx(Math.max(rPlotX, hx - bandWR / 2)) + '" y="' + rPlotY +
+          '" width="' + fx(Math.min(bandWR, rPlotW)) + '" height="' + rPlotH + '" fill="transparent"' +
+          ttAttrs('PD 传输扩展 N = ' + hp.label, pTtRows) + ' />');
+      }
+    } else {
+      svg.push('<text x="' + fx(rPlotX + rPlotW / 2) + '" y="' + fx(rPlotY + rPlotH / 2) +
+        '" text-anchor="middle" font-family="var(--font-sans)" font-size="11" fill="var(--chart-muted)">等待 PD 传输扩展仿真数据...</text>');
+    }
+
+    // Bottom compression comparison highlight
+    var ratioVsMha = 1966080 / kvBytesPerTok;
+    var ratioVsGqa = 139264 / kvBytesPerTok;
+    var ratioVsMla = kvBytesPerTok / 35136;
+    var ratioVsCsa2 = kvBytesPerTok / 892.578125;
+    var pdBotNote = isCompressedArch
+      ? ('压缩红利: 相对 MHA-64 快 ' + fmtCompact(ratioVsMha) + 'x | 相对 GQA-8 快 ' + fmtCompact(ratioVsGqa) + 'x')
+      : ('传输瓶颈: 较 MLA-V3 放大 ' + fmtCompact(ratioVsMla) + 'x | 较 CSA2 放大 ' + fmtCompact(ratioVsCsa2) + 'x');
+    var pdBotEst = estimateTextWidth(pdBotNote, 8.4);
+    var pdBotFs = pdBotEst > rBoxW - 22 ? String(Math.max(6.8, Number((8.4 * (rBoxW - 24) / Math.max(1, pdBotEst)).toFixed(1)))) : '8.4';
+
+    svg.push('<text x="' + fx(rPlotX + rPlotW / 2) + '" y="376" text-anchor="middle" font-family="var(--font-sans)" font-size="9.4" font-weight="600" fill="var(--chart-muted)">上下文长度 N (Log Scale)</text>');
+    svg.push('<text x="' + fx(rBoxX + rBoxW / 2) + '" y="398" text-anchor="middle" font-family="var(--font-mono)" font-size="' + pdBotFs + '" font-weight="700" fill="' +
+      (isCompressedArch ? 'var(--color-pass)' : 'var(--color-warn)') + '">' + escXml(pdBotNote) + '</text>');
+    svg.push('<text x="' + (rBoxX + 16) + '" y="' + fx(rPlotY + rPlotH / 2) + '" text-anchor="middle" transform="rotate(-90 ' +
+      (rBoxX + 16) + ' ' + fx(rPlotY + rPlotH / 2) + ')" font-family="var(--font-sans)" font-size="9.2" font-weight="600" fill="var(--chart-muted)">KV 传输耗时 (Log)</text>');
+    svg.push('<text x="' + (rBoxX + rBoxW - 9) + '" y="' + fx(rPlotY + rPlotH / 2) + '" text-anchor="middle" transform="rotate(90 ' +
+      (rBoxX + rBoxW - 9) + ' ' + fx(rPlotY + rPlotH / 2) + ')" font-family="var(--font-mono)" font-size="8.4" font-weight="600" fill="var(--chart-c4)">Xfer / TTFT (%)</text>');
+
+    svg.push('</svg>');
+    container.innerHTML = svg.join('');
+    bindTooltips(container, tooltipEl);
   }
 
   var Charts = {

@@ -1596,11 +1596,101 @@
     };
   }
 
+  function resolveScaleOutProfile(hw, cfg, P) {
+    var deg = Math.max(1, Math.round(posNum(P, 1)));
+    var cfgBw = (cfg && Number(cfg.scale_out_bw_gbs) > 0) ? Number(cfg.scale_out_bw_gbs) : 0;
+    var hwBw = posNum(hw && hw.scale_out_gbs, (hw && hw.nvlink_gbs >= 1800) ? 100.0 : ((hw && hw.has_nvlink) ? 50.0 : 12.5));
+    var bwRaw = (cfgBw > 0) ? cfgBw : hwBw;
+    var eff = 0.80;
+    var bwEff = bwRaw * eff;
+    var bwA2a = bwEff * 0.85;
+    var baseLat = posNum(hw && hw.scale_out_lat_us, bwRaw >= 100 ? 3.5 : (bwRaw >= 50 ? 5.0 : 8.0));
+    var logP = (deg <= 1) ? 0 : Math.ceil(Math.log2(deg));
+    var aP2p = (deg <= 1) ? 0.0 : baseLat;
+    var aAr = (deg <= 1) ? 0.0 : (2.0 * baseLat + 1.2 * baseLat * logP);
+    var aA2a = (deg <= 1) ? 0.0 : (2.5 * baseLat + 0.8 * baseLat * (deg - 1));
+    var aTopk = (deg <= 1) ? 0.0 : (0.7 * aAr);
+    var proto = (cfgBw > 0)
+      ? ('RDMA ' + Math.round(bwRaw * 8) + 'G')
+      : String((hw && hw.scale_out_proto) || (bwRaw >= 100 ? 'IB XDR 800G' : (bwRaw >= 50 ? 'IB NDR 400G' : 'RoCEv2 100G')));
+    var bwDisp = (bwRaw < 20 && Math.abs(bwRaw - Math.round(bwRaw)) > 1e-3) ? bwRaw.toFixed(1) : String(Math.round(bwRaw));
+
+    return {
+      is_scale_out: true,
+      use_scale_up: false,
+      is_synthetic_scale_up: false,
+      proto: proto,
+      link_label: 'Scale-Out ' + proto + ' (' + bwDisp + ' GB/s)',
+      bw_raw_gbs: bwRaw,
+      raw_unidir_gbs: bwRaw,
+      raw_bidir_gbs: bwRaw * 2.0,
+      eff_factor: eff,
+      bw_eff_gbs: bwEff,
+      bw_a2a_gbs: bwA2a,
+      bw_eff_a2a_gbs: bwA2a,
+      alpha_p2p_us: aP2p,
+      alpha_p2p_base_us: baseLat,
+      alpha_ar_us: aAr,
+      alpha_a2a_us: aA2a,
+      alpha_topk_us: aTopk
+    };
+  }
+
+  function resolveUspDims(cp, hQLocMin, requestedU) {
+    var cpDeg = Math.max(1, Math.round(posNum(cp, 1)));
+    var hqMin = Math.max(0, Math.round(nonNegNum(hQLocMin, 1)));
+    var req = Math.round(posNum(requestedU, 1));
+    if (req > 1 && req <= Math.min(hqMin, cpDeg) && (cpDeg % req === 0)) {
+      return { cp_u: req, cp_r: cpDeg / req, auto_resolved: false };
+    }
+    var capU = Math.min(8, hqMin, cpDeg);
+    var bestU = 1;
+    for (var d = Math.floor(capU); d >= 1; d--) {
+      if (cpDeg % d === 0) {
+        bestU = d;
+        break;
+      }
+    }
+    return { cp_u: bestU, cp_r: cpDeg / bestU, auto_resolved: true };
+  }
+
+  function clampToAllowedInt(val, allowed, fallback) {
+    var n = Math.round(posNum(val, fallback));
+    var best = allowed[0];
+    var bestDist = Math.abs(n - best);
+    for (var i = 1; i < allowed.length; i++) {
+      var dist = Math.abs(n - allowed[i]);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = allowed[i];
+      }
+    }
+    return best;
+  }
+
   function normalizeCpScheme(raw) {
     var s = String(raw || 'ring_splitkv').toLowerCase();
     if (s === 'ulysses') return 'ulysses';
     if (s === 'magisparse') return 'magisparse';
+    if (s === 'usp') return 'usp';
     return 'ring_splitkv';
+  }
+
+  function normalizeWorkloadMode(raw) {
+    var s = String(raw || 'inference').toLowerCase();
+    if (s === 'training') return 'training';
+    if (s === 'both') return 'both';
+    return 'inference';
+  }
+
+  function normalizeTrainCpScheme(raw) {
+    var s = String(raw || 'zigzag_ring').toLowerCase();
+    if (s === 'ring') return 'ring';
+    if (s === 'ulysses') return 'ulysses';
+    if (s === 'usp') return 'usp';
+    if (s === 'sparse_dispatch' || s === 'magisparse') return 'sparse_dispatch';
+    if (s === 'topk_union') return 'topk_union';
+    return 'zigzag_ring';
   }
 
   function normalizeScaleUpMode(raw) {
@@ -1679,6 +1769,16 @@
     var ssd_offload = Boolean(c.ssd_offload);
     var lru_hit_rate = clamp(nonNegNum(c.lru_hit_rate, 0.938), 0.0, 0.999);
     var moe_window_us = posNum(c.moe_window_us, 812);
+
+    var workload_mode = normalizeWorkloadMode(c.workload_mode);
+    var train_tp_size = clampToAllowedInt(c.train_tp_size, [1, 2, 4, 8, 16], 1);
+    var train_cp_size = clampToAllowedInt(c.train_cp_size, [1, 2, 4, 8, 16, 32, 64], 1);
+    var train_cp_scheme = normalizeTrainCpScheme(c.train_cp_scheme);
+    var train_usp_ulysses = Math.max(1, Math.round(posNum(c.train_usp_ulysses, 1)));
+    var train_sp_enabled = (c.train_sp_enabled !== undefined) ? Boolean(c.train_sp_enabled) : true;
+    var dp_attn_enabled = Boolean(c.dp_attn_enabled);
+    var pd_disagg_enabled = Boolean(c.pd_disagg_enabled);
+    var scale_out_bw_gbs = nonNegNum(c.scale_out_bw_gbs, 0);
 
     var isLatentName = (mode === 'MLA' || mode === 'DSA');
     var d_k_train = (c.d_k_train !== undefined && c.d_k_train !== null && Number(c.d_k_train) > 0)
@@ -1796,7 +1896,16 @@
       scale_up_mode: scale_up_mode,
       ssd_offload: ssd_offload,
       lru_hit_rate: lru_hit_rate,
-      moe_window_us: moe_window_us
+      moe_window_us: moe_window_us,
+      workload_mode: workload_mode,
+      train_tp_size: train_tp_size,
+      train_cp_size: train_cp_size,
+      train_cp_scheme: train_cp_scheme,
+      train_usp_ulysses: train_usp_ulysses,
+      train_sp_enabled: train_sp_enabled,
+      dp_attn_enabled: dp_attn_enabled,
+      pd_disagg_enabled: pd_disagg_enabled,
+      scale_out_bw_gbs: scale_out_bw_gbs
     };
   }
 
@@ -1830,9 +1939,18 @@
       resolvedProto = 'None (' + pcieGenDef + ')';
     }
     var resolvedSuLat = hasNvlink ? posNum(h.scale_up_lat_us, 2.5) : 0;
+    var hwIdStr = String(h.id || 'custom_hw');
+    var defaultSuDomain = hasNvlink ? ((nvlinkGbs >= 1800 && /nvl72/i.test(hwIdStr)) ? 72 : 8) : 1;
+    var scaleUpDomainSize = Math.max(1, Math.round(posNum(h.scale_up_domain_size, defaultSuDomain)));
+    var defaultScaleOutGbs = (nvlinkGbs >= 1800) ? 100.0 : (hasNvlink ? 50.0 : 12.5);
+    var scaleOutGbs = posNum(h.scale_out_gbs, defaultScaleOutGbs);
+    var defaultScaleOutLatUs = (scaleOutGbs >= 100) ? 3.5 : (scaleOutGbs >= 50 ? 5.0 : 8.0);
+    var scaleOutLatUs = posNum(h.scale_out_lat_us, defaultScaleOutLatUs);
+    var defaultScaleOutProto = (scaleOutGbs >= 100) ? 'IB XDR 800G' : (scaleOutGbs >= 50 ? 'IB NDR 400G' : 'RoCEv2 100G');
+    var scaleOutProto = String(h.scale_out_proto || '').trim() || defaultScaleOutProto;
 
     return {
-      id: String(h.id || 'custom_hw'),
+      id: hwIdStr,
       name: String(h.name || 'Custom GPU'),
       short_name: String(h.short_name || h.name || 'GPU'),
       quadrant: String(h.quadrant || 'Custom'),
@@ -1866,6 +1984,10 @@
       scale_up_proto: resolvedProto,
       scale_up_lat_us: resolvedSuLat,
       pcie_lat_us: posNum(h.pcie_lat_us, pcieGbs >= 80 ? 10.0 : (pcieGbs >= 40 ? 14.0 : 18.0)),
+      scale_up_domain_size: scaleUpDomainSize,
+      scale_out_gbs: scaleOutGbs,
+      scale_out_lat_us: scaleOutLatUs,
+      scale_out_proto: scaleOutProto,
       envelope_note: String(h.envelope_note || '')
     };
   }
@@ -3003,11 +3125,17 @@
     }
     var preTpLayerMs = preTpLatMs + preTpBwMs;
 
-    // Ulysses requires EVERY TP rank to hold at least CP query heads (q_min >= cp) so no CP rank is empty
-    var ulyssesPrefillFeasible = (cpScheme !== 'ulysses') || (cp <= 1) || (hQLocMin >= cp);
+    // Ulysses / USP head feasibility (q_min >= cp for Ulysses; q_min >= cp_u for USP)
+    var uspInfDims = (cpScheme === 'usp' && cp > 1)
+      ? resolveUspDims(cp, hQLocMin, cfg.train_usp_ulysses)
+      : { cp_u: 1, cp_r: cp, auto_resolved: true };
+    var ulyssesPrefillFeasible = (cpScheme === 'ulysses')
+      ? ((cp <= 1) || (hQLocMin >= cp))
+      : ((cpScheme === 'usp') ? ((cp <= 1) || (hQLocMin >= uspInfDims.cp_u)) : true);
     // Under sequence-sharded CP, Decode always falls back to Split-KV LSE merge regardless of N_q
-    var ulyssesDecodeFallback = (cpScheme === 'ulysses' && cp > 1);
-    var ulyssesIdxHeadShort = (cpScheme === 'ulysses' && cp > 1 && ctx.idxActive && tpIdxAlloc.q_min < cp);
+    var ulyssesDecodeFallback = ((cpScheme === 'ulysses' || cpScheme === 'usp') && cp > 1);
+    var ulyssesIdxHeadShort = ((cpScheme === 'ulysses' && cp > 1 && ctx.idxActive && tpIdxAlloc.q_min < cp) ||
+      (cpScheme === 'usp' && uspInfDims.cp_u > 1 && ctx.idxActive && tpIdxAlloc.q_min < uspInfDims.cp_u));
 
     var kvStoreScaleTp = kvPeakRatioMain;
     var idxStoreScaleTp = kvPeakRatioIdx;
@@ -3028,7 +3156,65 @@
     var swaRingHops = 0;
 
     if (cp > 1) {
-      if (cpScheme === 'ulysses') {
+      if (cpScheme === 'usp') {
+        var cpUInf = uspInfDims.cp_u;
+        var cpRInf = uspInfDims.cp_r;
+        var uspUlyAllocInf = (cpUInf > 1) ? allocateUlyssesHeadPlacement(cfg.H_q, cfg.H_kv, tp, cpUInf) : null;
+        var kvDupUspInf = uspUlyAllocInf ? uspUlyAllocInf.kv_dup_ulysses : 1.0;
+        var uspIntraLinkInf = resolveInterconnectProfile(hw, su, cpUInf);
+        var uspCrossesDomInf = (world > hw.scale_up_domain_size);
+        var uspInterLinkInf = (cpRInf > 1)
+          ? (uspCrossesDomInf ? resolveScaleOutProfile(hw, cfg, cpRInf) : resolveInterconnectProfile(hw, su, cpRInf))
+          : cpLink;
+        var nPerRankUsp = cfg.N / cp;
+        var uspIntraLatMs = 0.0;
+        var uspIntraBwMs = 0.0;
+        if (cpUInf > 1) {
+          var fracU = (cpUInf - 1.0) / cpUInf;
+          var vQU = fracU * cfg.B * nPerRankUsp * hQLoc * ctx.d_k_pre * ctx.bQDec;
+          var vOU = fracU * cfg.B * nPerRankUsp * hQLoc * ctx.d_v_pre * bComm;
+          var vKvU = kvDupUspInf * fracU * cfg.B * nPerRankUsp * ctx.bytesPerTokLayerMain * kvStoreScaleTp;
+          uspIntraLatMs = 2.0 * (uspIntraLinkInf.alpha_a2a_us / 1e3);
+          uspIntraBwMs = (vQU + vOU + vKvU) / (uspIntraLinkInf.bw_eff_a2a_gbs * 1e6);
+          if (ctx.L_idx_pre > 0) {
+            var uIdxAllocInf = (cfg.H_I > 0) ? allocateUlyssesHeadPlacement(cfg.H_I, cfg.H_Ik, tp, cpUInf) : null;
+            var kvDupIdxU = uIdxAllocInf ? uIdxAllocInf.kv_dup_ulysses : cpUInf;
+            var vIdxQU = fracU * cfg.B * nPerRankUsp * hILoc * cfg.d_I * 2.0;
+            var vIdxKU = kvDupIdxU * fracU * cfg.B * nPerRankUsp * ctx.bytesPerTokLayerIdx * idxStoreScaleTp;
+            uspIntraLatMs += idxPreWeight * (uspIntraLinkInf.alpha_a2a_us / 1e3);
+            uspIntraBwMs += idxPreWeight * ((vIdxQU + vIdxKU) / (uspIntraLinkInf.bw_eff_a2a_gbs * 1e6));
+          }
+        }
+        var uspInterLatMs = 0.0;
+        var uspInterBwMs = 0.0;
+        var uspInterExpMs = 0.0;
+        if (cpRInf > 1) {
+          var kvScaleUspR = kvDupUspInf / Math.max(1, cpUInf);
+          var preBytesTokMainU = ctx.topoInfo ? ctx.topoInfo.prefill_main_bytes_per_tok : ctx.bytesPerTokLayerMain;
+          var vKvRingU = cfg.B * cfg.N * preBytesTokMainU * kvStoreScaleTp * kvScaleUspR;
+          uspInterLatMs = (cpRInf - 1.0) * (uspInterLinkInf.alpha_p2p_us / 1e3);
+          uspInterBwMs = (((cpRInf - 1.0) / cpRInf) * vKvRingU) / (uspInterLinkInf.bw_eff_gbs * 1e6);
+          var stepCompU = preMainLayerLocMs / cpRInf;
+          var stepCommU = (uspInterLinkInf.alpha_p2p_us / 1e3) + (vKvRingU / cpRInf) / (uspInterLinkInf.bw_eff_gbs * 1e6);
+          uspInterExpMs = (cpRInf - 1.0) * Math.max(0.0, stepCommU - stepCompU);
+          preRingRHide = (uspInterLatMs + uspInterBwMs > 1e-12) ? (preMainLayerLocMs / (uspInterLatMs + uspInterBwMs)) : 999.0;
+          preRingRHideStep = (stepCommU > 1e-12) ? (stepCompU / stepCommU) : 999.0;
+          preRingRHideStepMain = preRingRHideStep;
+        } else {
+          preRingRHide = 0.0;
+          preRingRHideStep = 0.0;
+          preRingRHideStepMain = 0.0;
+        }
+        preCpRawLatMs = uspIntraLatMs + uspInterLatMs;
+        preCpRawBwMs = uspIntraBwMs + uspInterBwMs;
+        preCpExposedLayerMs = (uspIntraLatMs + uspIntraBwMs) + uspInterExpMs;
+        nHideMain = (cpUInf > 1) ? Infinity : 0.0;
+        nHideIdx = (ctx.L_idx_pre > 0 && cpUInf > 1) ? Infinity : 0.0;
+        nHide = (cpUInf > 1) ? Infinity : 0.0;
+        nHideFirst = nHide;
+        nHideSustained = nHide;
+        nHideIntervals = [];
+      } else if (cpScheme === 'ulysses') {
         var fracCp = (cp - 1.0) / cp;
         var nPerRank = cfg.N / cp;
         var vQ = fracCp * cfg.B * nPerRank * hQLoc * ctx.d_k_pre * ctx.bQDec;
@@ -3980,8 +4166,71 @@
       });
     }
 
+    // Additive DP-Attention (TP=1 Attention, 0 Attention comm, 1.0x KV, EP/AFD FFN) & CP-USP candidate rows
+    var singleSuPt = evalPtCached(1, 1, 'ring_splitkv', true);
+    var singlePciePt = evalPtCached(1, 1, 'ring_splitkv', false);
+    var makeDpAttnPt = function (basePt) {
+      var fitsCap = (basePt.kv_per_gpu_gib <= hw.vram_gb * 0.85);
+      var dpLabel = fitsCap
+        ? ('DP-Attention x' + pRef + ' (0 Attn 通信 / 1.0x KV)')
+        : 'DP-Attention (单卡显存超限)';
+      var dpNote = fitsCap
+        ? ('TP=1 注意力零跨卡通信 (0 us, 1.0x KV, 保持完整 G=' + ctx.G_dec.toFixed(0) + ' 与 MMA), ' + pRef + ' 路 DP 线性扩展吞吐; MoE FFN 侧可通过 EP/AFD 通信掩盖.')
+        : ('单卡 KV ' + basePt.kv_per_gpu_gib.toFixed(1) + ' GiB 超出 85% 显存上限 (' + (hw.vram_gb * 0.85).toFixed(1) + ' GiB), 无法以 TP=1 DP-Attention 承载, 需改用 CP 或 SSD 卸载.');
+      return Object.assign({}, basePt, {
+        dp_size: pRef,
+        is_dp_attn: true,
+        link_label: 'DP-Attention (0 Attn Comm / EP' + pRef + ')',
+        feasible_label: dpLabel,
+        verdict_note: dpNote
+      });
+    };
+    var dpSuPt = makeDpAttnPt(singleSuPt);
+    var dpPciePt = makeDpAttnPt(singlePciePt);
+    var dpAttnRow = {
+      id: 'dp_attn',
+      candidate_id: 'dp_attn',
+      display_id: 'dp_attn',
+      link_scope: 'both',
+      is_dp_attn: true,
+      dp_size: pRef,
+      label: 'DP-Attention=' + pRef + ' (TP=1 零通信 / AFD)',
+      tp: 1,
+      cp: 1,
+      cp_scheme: 'ring_splitkv',
+      active: effectiveHasScaleUp ? dpSuPt : dpPciePt,
+      with_scale_up: dpSuPt,
+      without_scale_up: dpPciePt
+    };
+    var cpUspRow = null;
+    if (pRef >= 4 && cfg.H_q >= 2) {
+      var uspSuPt = evalPtCached(1, pRef, 'usp', true);
+      var uspPciePt = evalPtCached(1, pRef, 'usp', false);
+      var uspInfInfo = resolveUspDims(pRef, cfg.H_q, cfg.train_usp_ulysses);
+      cpUspRow = {
+        id: 'cp_usp',
+        candidate_id: 'cp_usp',
+        display_id: 'cp_usp',
+        link_scope: 'both',
+        label: 'CP-USP=' + pRef + ' (' + uspInfInfo.cp_u + 'u x ' + uspInfInfo.cp_r + 'r)',
+        tp: 1,
+        cp: pRef,
+        cp_scheme: 'usp',
+        active: effectiveHasScaleUp ? uspSuPt : uspPciePt,
+        with_scale_up: uspSuPt,
+        without_scale_up: uspPciePt
+      };
+    }
+
     // Full candidate pool for independent per-link-mode recommendation scoring
+    // Keep default pool strictly unchanged when dp_attn_enabled=false & cp_scheme!=='usp'
     var fullCandidates = matrix.concat(hybridCandidates);
+    if (cfg.dp_attn_enabled) {
+      fullCandidates = fullCandidates.concat([dpAttnRow]);
+    }
+    if (cfg.cp_scheme === 'usp' && cpUspRow) {
+      fullCandidates = fullCandidates.concat([cpUspRow]);
+    }
     var recSu = pickRecommendedStrategy(fullCandidates, 'with_scale_up', ctx, pRef);
     var recPcie = pickRecommendedStrategy(fullCandidates, 'without_scale_up', ctx, pRef);
     var recActive = effectiveHasScaleUp ? recSu : recPcie;
@@ -4043,6 +4292,10 @@
         }
       }
     }
+    if (cpUspRow) {
+      matrix.push(cpUspRow);
+    }
+    matrix.push(dpAttnRow);
 
     var activePair = buildScaleUpPairFromPoints(
       evalPtCached(compareTp, compareCp, cfg.cp_scheme, true),
@@ -4064,6 +4317,7 @@
         world_size: world,
         p_ref: pRef,
         cp_scheme: cfg.cp_scheme,
+        dp_attn_enabled: cfg.dp_attn_enabled,
         scale_up_mode: cfg.scale_up_mode,
         effective_has_scale_up: effectiveHasScaleUp,
         active: active,
@@ -4086,6 +4340,1096 @@
         cp_pair: cpPair
       }
     };
+  }
+
+  function texNumSafe(v, dp) {
+    if (typeof v !== 'number' || isNaN(v)) return '0';
+    if (!isFinite(v)) return (v < 0 ? '-\\infty' : '\\infty');
+    return (typeof dp === 'number') ? v.toFixed(dp) : String(Math.round(v));
+  }
+
+  /**
+   * Evaluate Training Multi-GPU Attention Parallelism (TP+SP, Ring, ZigZag Ring, Ulysses, USP,
+   * MagiSparse Dispatch, TopK-Union) across Scale-Up, Scale-Out RDMA, and PCIe-Only fabrics.
+   */
+  function evaluateTrainingParallelPoint(ctx, tpRaw, cpRaw, schemeRaw, fabricModeRaw, uspUReq, spEnabledRaw) {
+    var cfg = ctx.cfg;
+    var hw = ctx.hw;
+    var tp = Math.max(1, Math.round(posNum(tpRaw, 1)));
+    var cp = Math.max(1, Math.round(posNum(cpRaw, 1)));
+    var world = tp * cp;
+    var scheme = normalizeTrainCpScheme(schemeRaw);
+    var fabricMode = String(fabricModeRaw || 'auto');
+    var spEnabled = (spEnabledRaw !== undefined) ? Boolean(spEnabledRaw) : Boolean(cfg.train_sp_enabled);
+    var effectiveHasScaleUp = (cfg.scale_up_mode === 'force_on')
+      ? true
+      : (cfg.scale_up_mode === 'force_off' ? false : hw.has_nvlink);
+    var suDomain = Math.max(1, hw.scale_up_domain_size);
+    var crossesScaleUp = (world > suDomain);
+
+    // Resolve per-group links according to fabricMode
+    var tpLink, cpLink, uspIntraLink, uspInterLink;
+    if (fabricMode === 'scale_up') {
+      tpLink = resolveInterconnectProfile(hw, true, tp);
+      cpLink = resolveInterconnectProfile(hw, true, cp);
+      uspIntraLink = resolveInterconnectProfile(hw, true, Math.min(8, cp));
+      uspInterLink = resolveInterconnectProfile(hw, true, cp);
+    } else if (fabricMode === 'pcie_only') {
+      tpLink = resolveInterconnectProfile(hw, false, tp);
+      cpLink = resolveInterconnectProfile(hw, false, cp);
+      uspIntraLink = resolveInterconnectProfile(hw, false, Math.min(8, cp));
+      uspInterLink = resolveInterconnectProfile(hw, false, cp);
+    } else if (fabricMode === 'scale_out_rdma') {
+      tpLink = (cp === 1 || tp > suDomain)
+        ? resolveScaleOutProfile(hw, cfg, tp)
+        : resolveInterconnectProfile(hw, effectiveHasScaleUp, tp);
+      cpLink = resolveScaleOutProfile(hw, cfg, cp);
+      uspIntraLink = resolveInterconnectProfile(hw, effectiveHasScaleUp, Math.min(8, cp));
+      uspInterLink = resolveScaleOutProfile(hw, cfg, cp);
+    } else {
+      // 'auto': Scale-Up inside domain, Scale-Out RDMA when crossing domain, PCIe-Only if no Scale-Up
+      if (!effectiveHasScaleUp) {
+        tpLink = resolveInterconnectProfile(hw, false, tp);
+        cpLink = (crossesScaleUp && cp > 1)
+          ? resolveScaleOutProfile(hw, cfg, cp)
+          : resolveInterconnectProfile(hw, false, cp);
+        uspIntraLink = resolveInterconnectProfile(hw, false, Math.min(8, cp));
+        uspInterLink = crossesScaleUp ? resolveScaleOutProfile(hw, cfg, cp) : resolveInterconnectProfile(hw, false, cp);
+      } else {
+        tpLink = (tp > suDomain) ? resolveScaleOutProfile(hw, cfg, tp) : resolveInterconnectProfile(hw, true, tp);
+        cpLink = crossesScaleUp ? resolveScaleOutProfile(hw, cfg, cp) : resolveInterconnectProfile(hw, true, cp);
+        uspIntraLink = resolveInterconnectProfile(hw, true, Math.min(8, cp));
+        uspInterLink = crossesScaleUp ? resolveScaleOutProfile(hw, cfg, cp) : resolveInterconnectProfile(hw, true, cp);
+      }
+    }
+
+    var L_tr = Math.max(1, ctx.L_bwd_total);
+    var fwdScale = (ctx.L_pre > 0 && ctx.L_pre < L_tr) ? (L_tr / ctx.L_pre) : 1.0;
+    var tFwd1xMs = ctx.preTTotalEffMs * fwdScale;
+    var tFwdMain1xMs = ctx.preTMainEffMs * fwdScale;
+    var tFwdIdx1xMs = ctx.preTIdxEffMs * fwdScale;
+    var tBwd1xMs = ctx.bwdTTotalMs;
+    var tComp1xMs = tFwd1xMs + tBwd1xMs;
+
+    var tpMainAlloc = allocateHeadPlacement(cfg.H_q, cfg.H_kv, tp);
+    var tpIdxAlloc = (cfg.H_I > 0) ? allocateHeadPlacement(cfg.H_I, cfg.H_Ik, tp) : allocateHeadPlacement(0, cfg.H_Ik, tp);
+    var hQLoc = tpMainAlloc.q_max;
+    var hQLocMin = tpMainAlloc.q_min;
+    var hKvLoc = Math.max(1, tpMainAlloc.j_max);
+    var kvDupMain = tpMainAlloc.kv_dup_cluster;
+    var tpQRatio = hQLoc / Math.max(1, cfg.H_q);
+
+    var uspDims = (scheme === 'usp' && cp > 1)
+      ? resolveUspDims(cp, hQLocMin, uspUReq)
+      : { cp_u: (scheme === 'ulysses' ? cp : 1), cp_r: (scheme === 'ulysses' ? 1 : cp), auto_resolved: true };
+    var cpU = uspDims.cp_u;
+    var cpR = uspDims.cp_r;
+
+    var ulyMainAlloc = ((scheme === 'ulysses' || scheme === 'usp') && cpU > 1)
+      ? allocateUlyssesHeadPlacement(cfg.H_q, cfg.H_kv, tp, cpU)
+      : null;
+    var ulyIdxAlloc = ((scheme === 'ulysses' || scheme === 'usp') && cpU > 1 && cfg.H_I > 0)
+      ? allocateUlyssesHeadPlacement(cfg.H_I, cfg.H_Ik, tp, cpU)
+      : null;
+    var kvDupUlysses = ulyMainAlloc
+      ? ulyMainAlloc.kv_dup_ulysses
+      : ((cpU * Math.max(1, Math.ceil(hKvLoc / Math.max(1, cpU)))) / hKvLoc);
+
+    var headFeasible = true;
+    var headFailReason = '';
+    if (scheme === 'ulysses' && cp > 1 && hQLocMin < cp) {
+      headFeasible = false;
+      headFailReason = 'Ulysses 要求 H_q_loc_min=' + hQLocMin + ' >= CP=' + cp;
+    } else if (scheme === 'usp' && cp > 1 && hQLocMin < cpU) {
+      headFeasible = false;
+      headFailReason = 'USP 要求 H_q_loc_min=' + hQLocMin + ' >= CP_u=' + cpU;
+    }
+    var ulyIdxHeadShort = Boolean((scheme === 'ulysses' || scheme === 'usp') && cpU > 1 && ctx.idxActive && tpIdxAlloc.q_min < cpU);
+
+    // Causal load imbalance: naive Ring has 1.85x imbalance when causal & !SWA-only; ZigZag / USP / Sparse = 1.0x
+    var isPureSwa = Boolean(cfg.swa_enabled && ctx.L_full === 0);
+    var causalLoadImbalanceX = (scheme === 'ring' && cp > 1 && cfg.causal && !isPureSwa) ? 1.85 : 1.0;
+
+    // Local Fwd + Bwd compute time
+    var localComputeFactor = (ulyMainAlloc && cpU > 1)
+      ? ((ulyMainAlloc.q_max / Math.max(1, cfg.H_q)) / Math.max(1, cpR))
+      : (tpQRatio / Math.max(1, cp));
+    var tFwdLocalMs = (tFwd1xMs * localComputeFactor) * causalLoadImbalanceX;
+    var tFwdMainLocalMs = (tFwdMain1xMs * localComputeFactor) * causalLoadImbalanceX;
+    var tFwdIdxLocalMs = (tFwdIdx1xMs * localComputeFactor) * causalLoadImbalanceX;
+    var tBwdLocalMs = (tBwd1xMs * localComputeFactor) * causalLoadImbalanceX;
+    var tCompTotalMs = tFwdLocalMs + tBwdLocalMs;
+
+    var tFwdLayerMs = tFwdLocalMs / L_tr;
+    var tFwdMainLayerMs = tFwdMainLocalMs / L_tr;
+    var tFwdIdxLayerMs = tFwdIdxLocalMs / L_tr;
+    var tBwdLayerMs = tBwdLocalMs / L_tr;
+
+    // 1. TP + SP Communication (Attention QKV+O Fwd+Bwd AG+RS = 4*B*(N/cp)*d_model*b_comm*(tp-1)/tp; full layer ref = 2x)
+    var bComm = precBytes(cfg.comm_prec);
+    var bGrad = precBytes(ctx.bwdRes.prec);
+    var dModel = ctx.dModelComm;
+    var nLoc = cfg.N / Math.max(1, cp);
+    var tpCommBytesLayer = 0.0;
+    var tpCommBytesFullLayer = 0.0;
+    var tpCommFwdRawLayerMs = 0.0;
+    var tpCommBwdRawLayerMs = 0.0;
+    var tpOverlapFrac = 0.0;
+    if (tp > 1) {
+      tpCommBytesLayer = 4.0 * cfg.B * nLoc * dModel * bComm * ((tp - 1.0) / tp);
+      tpCommBytesFullLayer = 2.0 * tpCommBytesLayer;
+      var tpHalfBytes = 0.5 * tpCommBytesLayer;
+      tpCommFwdRawLayerMs = (tpLink.alpha_ar_us / 1e3) + tpHalfBytes / (tpLink.bw_eff_gbs * 1e6);
+      tpCommBwdRawLayerMs = (tpLink.alpha_ar_us / 1e3) + tpHalfBytes / (tpLink.bw_eff_gbs * 1e6);
+      tpOverlapFrac = (spEnabled && tpLink.use_scale_up && !tpLink.is_scale_out) ? 0.30 : 0.0;
+    }
+    var tpCommRawMs = L_tr * (tpCommFwdRawLayerMs + tpCommBwdRawLayerMs);
+    var tpCommFwdMs = L_tr * tpCommFwdRawLayerMs * (1.0 - tpOverlapFrac);
+    var tpCommBwdMs = L_tr * tpCommBwdRawLayerMs * (1.0 - tpOverlapFrac);
+    var tpCommExposedMs = tpCommFwdMs + tpCommBwdMs;
+
+    // 2. Training CP Communication across all 6 protocols
+    var dKvTrainComm = cfg.shared_kv ? cfg.d_k : (ctx.d_k_bwd + ctx.d_v_bwd);
+    var kvSrcScale = ctx.topoInfo ? (ctx.topoInfo.L_kv_equiv / L_tr) : (cfg.cross_layer_kv_share / Math.max(1, cfg.kv_seq_compress));
+    var sKvGlobalTok = hKvLoc * dKvTrainComm * bComm * kvSrcScale;
+    var sKvRawTok = hKvLoc * dKvTrainComm * bComm;
+    var idxWeight = ctx.idxActive ? (ctx.topoInfo ? (ctx.topoInfo.L_kv_equiv / L_tr) : (ctx.L_idx_pre / Math.max(1, ctx.L_pre))) : 0.0;
+    var sIdxTok = (ctx.idxActive && idxWeight > 0)
+      ? (ctx.bytesPerTokLayerIdx * tpIdxAlloc.kv_peak_ratio * idxWeight)
+      : 0.0;
+    var ringBwdMult = 1.0 + (bGrad / Math.max(1e-6, bComm)); // 2.0 for BF16/BF16 -> 3x total F+B Ring
+
+    // Local SWA / Hybrid SWA halo tokens for Ring/ZigZag/Sparse
+    var swaHaloHops = 0;
+    var swaRatio = cfg.swa_enabled ? (ctx.L_swa / Math.max(1, cfg.L)) : 0.0;
+    var fullRatio = cfg.swa_enabled ? (ctx.L_full / Math.max(1, cfg.L)) : 1.0;
+    var swaHaloToks = (cfg.swa_enabled && cp > 1)
+      ? Math.min(Math.max(0, cfg.N - nLoc), Math.max(0, cfg.swa_window - 1))
+      : 0;
+    var locSwaHaloToks = (!cfg.swa_enabled && cfg.local_swa_window > 0 && cp > 1)
+      ? Math.min(Math.max(0, cfg.N - nLoc), Math.max(0, cfg.local_swa_window - 1))
+      : 0;
+
+    var cpBytesFwdLayer = 0.0;
+    var cpBytesBwdLayer = 0.0;
+    var cpRawFwdLayerMs = 0.0;
+    var cpRawBwdLayerMs = 0.0;
+    var cpExposedFwdLayerMs = 0.0;
+    var cpExposedBwdLayerMs = 0.0;
+    var rHideFwd = null;
+    var rHideBwd = null;
+    var rHideTrain = null;
+    var fSparseEff = 1.0;
+    var topkUnionSaturated = false;
+    var magisparseDetail = null;
+    var uspBreakdown = null;
+
+    if (cp > 1) {
+      if (scheme === 'ring' || scheme === 'zigzag_ring') {
+        var fracCpR = (cp - 1.0) / cp;
+        if (cfg.swa_enabled) {
+          swaHaloHops = (swaHaloToks > 0) ? Math.min(cp - 1, Math.ceil(swaHaloToks / Math.max(1e-9, nLoc))) : 0;
+          var vSwaFwd = cfg.B * swaHaloToks * sKvRawTok;
+          var vFullFwd = fracCpR * cfg.B * cfg.N * (sKvGlobalTok + sIdxTok);
+          cpBytesFwdLayer = swaRatio * vSwaFwd + fullRatio * vFullFwd;
+          cpBytesBwdLayer = ringBwdMult * cpBytesFwdLayer;
+
+          var swaLatFwd = swaHaloHops * (cpLink.alpha_p2p_us / 1e3);
+          var swaBwFwd = vSwaFwd / (cpLink.bw_eff_gbs * 1e6);
+          var swaBwBwd = (ringBwdMult * vSwaFwd) / (cpLink.bw_eff_gbs * 1e6);
+          var fullLatFwd = (cp - 1.0) * (cpLink.alpha_p2p_us / 1e3);
+          var fullBwFwd = vFullFwd / (cpLink.bw_eff_gbs * 1e6);
+          var fullBwBwd = (ringBwdMult * vFullFwd) / (cpLink.bw_eff_gbs * 1e6);
+
+          cpRawFwdLayerMs = swaRatio * (swaLatFwd + swaBwFwd) + fullRatio * (fullLatFwd + fullBwFwd);
+          cpRawBwdLayerMs = swaRatio * (swaLatFwd + swaBwBwd) + fullRatio * (fullLatFwd + fullBwBwd);
+
+          var stepCompSwaF = tFwdLayerMs / Math.max(1, swaHaloHops + 1);
+          var stepCompSwaB = tBwdLayerMs / Math.max(1, swaHaloHops + 1);
+          var stepCommSwaF = (swaHaloHops > 0) ? ((swaLatFwd + swaBwFwd) / swaHaloHops) : 0.0;
+          var stepCommSwaB = (swaHaloHops > 0) ? ((swaLatFwd + swaBwBwd) / swaHaloHops) : 0.0;
+          var expSwaF = (swaHaloHops > 0) ? (swaHaloHops * Math.max(0.0, stepCommSwaF - stepCompSwaF)) : 0.0;
+          var expSwaB = (swaHaloHops > 0) ? (swaHaloHops * Math.max(0.0, stepCommSwaB - stepCompSwaB)) : 0.0;
+
+          var stepCompFullF = tFwdLayerMs / cp;
+          var stepCompFullB = tBwdLayerMs / cp;
+          var stepCommFullF = (fullLatFwd + fullBwFwd) / (cp - 1.0);
+          var stepCommFullB = (fullLatFwd + fullBwBwd) / (cp - 1.0);
+          var expFullF = (cp - 1.0) * Math.max(0.0, stepCommFullF - stepCompFullF);
+          var expFullB = (cp - 1.0) * Math.max(0.0, stepCommFullB - stepCompFullB);
+
+          cpExposedFwdLayerMs = swaRatio * expSwaF + fullRatio * expFullF;
+          cpExposedBwdLayerMs = swaRatio * expSwaB + fullRatio * expFullB;
+          var rF = Infinity, rB = Infinity;
+          if (swaRatio > 0 && stepCommSwaF > 1e-12) { rF = Math.min(rF, stepCompSwaF / stepCommSwaF); rB = Math.min(rB, stepCompSwaB / stepCommSwaB); }
+          if (fullRatio > 0 && stepCommFullF > 1e-12) { rF = Math.min(rF, stepCompFullF / stepCommFullF); rB = Math.min(rB, stepCompFullB / stepCommFullB); }
+          rHideFwd = isFinite(rF) ? rF : 999.0;
+          rHideBwd = isFinite(rB) ? rB : 999.0;
+        } else {
+          var vGlobFwd = fracCpR * cfg.B * cfg.N * (sKvGlobalTok + sIdxTok);
+          var vLocHaloFwd = (locSwaHaloToks > 0) ? (cfg.B * locSwaHaloToks * sKvRawTok) : 0.0;
+          swaHaloHops = (locSwaHaloToks > 0) ? Math.min(cp - 1, Math.ceil(locSwaHaloToks / Math.max(1e-9, nLoc))) : 0;
+          cpBytesFwdLayer = vGlobFwd + vLocHaloFwd;
+          cpBytesBwdLayer = ringBwdMult * cpBytesFwdLayer;
+
+          var latRing = (cp - 1.0) * (cpLink.alpha_p2p_us / 1e3);
+          var bwRingF = cpBytesFwdLayer / (cpLink.bw_eff_gbs * 1e6);
+          var bwRingB = cpBytesBwdLayer / (cpLink.bw_eff_gbs * 1e6);
+          cpRawFwdLayerMs = latRing + bwRingF;
+          cpRawBwdLayerMs = latRing + bwRingB;
+
+          var stCompF = tFwdLayerMs / cp;
+          var stCompB = tBwdLayerMs / cp;
+          var stCommF = cpRawFwdLayerMs / (cp - 1.0);
+          var stCommB = cpRawBwdLayerMs / (cp - 1.0);
+          cpExposedFwdLayerMs = (cp - 1.0) * Math.max(0.0, stCommF - stCompF);
+          cpExposedBwdLayerMs = (cp - 1.0) * Math.max(0.0, stCommB - stCompB);
+          rHideFwd = (stCommF > 1e-12) ? (stCompF / stCommF) : 999.0;
+          rHideBwd = (stCommB > 1e-12) ? (stCompB / stCommB) : 999.0;
+        }
+        rHideTrain = Math.min(rHideFwd, rHideBwd);
+      } else if (scheme === 'ulysses') {
+        var fracUly = (cp - 1.0) / cp;
+        var sKvUlyMain = (ctx.isLatentMode && cfg.d_k_train)
+          ? (hQLoc * (ctx.d_k_bwd + ctx.d_v_bwd) * bComm)
+          : (kvDupUlysses * sKvGlobalTok);
+        var vQoUly = fracUly * cfg.B * nLoc * hQLoc * (ctx.d_k_bwd + ctx.d_v_bwd) * bComm;
+        var vKvUly = fracUly * cfg.B * nLoc * sKvUlyMain;
+        var vIdxUly = 0.0;
+        if (ctx.idxActive && idxWeight > 0) {
+          var dupIdxU = ulyIdxAlloc ? ulyIdxAlloc.kv_dup_ulysses : cp;
+          vIdxUly = fracUly * cfg.B * nLoc * (tpIdxAlloc.q_max * cfg.d_I * 2.0 * idxWeight + dupIdxU * sIdxTok);
+        }
+        cpBytesFwdLayer = vQoUly + vKvUly + vIdxUly;
+        cpBytesBwdLayer = (bGrad / Math.max(1e-6, bComm)) * cpBytesFwdLayer;
+        cpRawFwdLayerMs = 2.0 * (cpLink.alpha_a2a_us / 1e3) + cpBytesFwdLayer / (cpLink.bw_eff_a2a_gbs * 1e6);
+        cpRawBwdLayerMs = 2.0 * (cpLink.alpha_a2a_us / 1e3) + cpBytesBwdLayer / (cpLink.bw_eff_a2a_gbs * 1e6);
+        // Blocking All-to-All: 0% overlap
+        cpExposedFwdLayerMs = cpRawFwdLayerMs;
+        cpExposedBwdLayerMs = cpRawBwdLayerMs;
+        rHideFwd = 0.0;
+        rHideBwd = 0.0;
+        rHideTrain = 0.0;
+      } else if (scheme === 'usp') {
+        // 2D hybrid: intra-node Ulysses (cpU, blocking) x inter-node ZigZag Ring (cpR, overlapped)
+        var intraLink = (cpU > 1)
+          ? ((fabricMode === 'pcie_only' || (!effectiveHasScaleUp && fabricMode !== 'scale_up'))
+            ? resolveInterconnectProfile(hw, false, cpU)
+            : ((tp * cpU > suDomain && fabricMode === 'auto') ? resolveScaleOutProfile(hw, cfg, cpU) : resolveInterconnectProfile(hw, true, cpU)))
+          : uspIntraLink;
+        var interLink = (cpR > 1)
+          ? ((fabricMode === 'scale_up')
+            ? resolveInterconnectProfile(hw, true, cpR)
+            : ((fabricMode === 'pcie_only')
+              ? resolveInterconnectProfile(hw, false, cpR)
+              : ((fabricMode === 'scale_out_rdma' || crossesScaleUp) ? resolveScaleOutProfile(hw, cfg, cpR) : resolveInterconnectProfile(hw, effectiveHasScaleUp, cpR))))
+          : uspInterLink;
+
+        var vIntraFwd = 0.0, vIntraBwd = 0.0, tIntraFwd = 0.0, tIntraBwd = 0.0;
+        if (cpU > 1) {
+          var fracUu = (cpU - 1.0) / cpU;
+          var sKvUspIntra = (ctx.isLatentMode && cfg.d_k_train)
+            ? (hQLoc * (ctx.d_k_bwd + ctx.d_v_bwd) * bComm)
+            : (kvDupUlysses * sKvGlobalTok);
+          vIntraFwd = fracUu * cfg.B * nLoc * (hQLoc * (ctx.d_k_bwd + ctx.d_v_bwd) * bComm + sKvUspIntra);
+          if (ctx.idxActive && idxWeight > 0) {
+            var dupIdxUsp = ulyIdxAlloc ? ulyIdxAlloc.kv_dup_ulysses : cpU;
+            vIntraFwd += fracUu * cfg.B * nLoc * (tpIdxAlloc.q_max * cfg.d_I * 2.0 * idxWeight + dupIdxUsp * sIdxTok);
+          }
+          vIntraBwd = (bGrad / Math.max(1e-6, bComm)) * vIntraFwd;
+          tIntraFwd = 2.0 * (intraLink.alpha_a2a_us / 1e3) + vIntraFwd / (intraLink.bw_eff_a2a_gbs * 1e6);
+          tIntraBwd = 2.0 * (intraLink.alpha_a2a_us / 1e3) + vIntraBwd / (intraLink.bw_eff_a2a_gbs * 1e6);
+        }
+
+        var vInterFwd = 0.0, vInterBwd = 0.0, tInterFwd = 0.0, tInterBwd = 0.0;
+        var tInterExpFwd = 0.0, tInterExpBwd = 0.0;
+        if (cpR > 1) {
+          var fracUr = (cpR - 1.0) / cpR;
+          // Key GQA vs MQA divergence: kvDupUlysses/cpU = 1/cpU for MHA/GQA (8x IB cut), 1.0 for H_kv=1 (0% IB cut!)
+          var interKvRatio = kvDupUlysses / Math.max(1, cpU);
+          vInterFwd = fracUr * cfg.B * cfg.N * interKvRatio * (sKvGlobalTok + sIdxTok);
+          if (cfg.swa_enabled) {
+            var haloUsp = Math.min(Math.max(0, cfg.N - cfg.N / cpR), Math.max(0, cfg.swa_window - 1));
+            vInterFwd = swaRatio * (cfg.B * haloUsp * interKvRatio * sKvRawTok) + fullRatio * vInterFwd;
+          }
+          vInterBwd = ringBwdMult * vInterFwd;
+          tInterFwd = (cpR - 1.0) * (interLink.alpha_p2p_us / 1e3) + vInterFwd / (interLink.bw_eff_gbs * 1e6);
+          tInterBwd = (cpR - 1.0) * (interLink.alpha_p2p_us / 1e3) + vInterBwd / (interLink.bw_eff_gbs * 1e6);
+          var stCompUF = tFwdLayerMs / cpR;
+          var stCompUB = tBwdLayerMs / cpR;
+          var stCommUF = tInterFwd / (cpR - 1.0);
+          var stCommUB = tInterBwd / (cpR - 1.0);
+          tInterExpFwd = (cpR - 1.0) * Math.max(0.0, stCommUF - stCompUF);
+          tInterExpBwd = (cpR - 1.0) * Math.max(0.0, stCommUB - stCompUB);
+          rHideFwd = (stCommUF > 1e-12) ? (stCompUF / stCommUF) : 999.0;
+          rHideBwd = (stCommUB > 1e-12) ? (stCompUB / stCommUB) : 999.0;
+          rHideTrain = Math.min(rHideFwd, rHideBwd);
+        } else {
+          rHideFwd = 0.0;
+          rHideBwd = 0.0;
+          rHideTrain = 0.0;
+        }
+        cpBytesFwdLayer = vIntraFwd + vInterFwd;
+        cpBytesBwdLayer = vIntraBwd + vInterBwd;
+        cpRawFwdLayerMs = tIntraFwd + tInterFwd;
+        cpRawBwdLayerMs = tIntraBwd + tInterBwd;
+        cpExposedFwdLayerMs = tIntraFwd + tInterExpFwd;
+        cpExposedBwdLayerMs = tIntraBwd + tInterExpBwd;
+        uspBreakdown = {
+          cp_u: cpU,
+          cp_r: cpR,
+          kv_dup_usp: kvDupUlysses,
+          inter_ring_kv_scale: kvDupUlysses / Math.max(1, cpU),
+          intra_link_label: intraLink.link_label,
+          inter_link_label: interLink.link_label,
+          intra_bytes_fb_mb: (vIntraFwd + vIntraBwd) / 1e6,
+          inter_bytes_fb_mb: (vInterFwd + vInterBwd) / 1e6,
+          intra_exposed_ms: L_tr * (tIntraFwd + tIntraBwd),
+          inter_exposed_ms: L_tr * (tInterExpFwd + tInterExpBwd)
+        };
+      } else if (scheme === 'sparse_dispatch') {
+        // MagiSparse CP (MSA2 Sec 4.3, Figs 14-18; M4 Sec 3.2.3 Fig 10):
+        // Varlen causal clipping on BOTH Main KV AND Indexer K (0.313 packed / 0.50 single-doc)
+        // + Hierarchical 2-stage (-77.2% mean -> 0.228x) / 3-stage (-85.3% peak NIC -> 0.147x) when crossing domain
+        // + Cross-branch overlap (Idx K || Main QKV, Main KV || Idx score+TopK) + KL backward prefetch overlap
+        var fPrunePacked = cfg.causal ? 0.313 : 1.0;
+        var fPruneSingleDoc = cfg.causal ? 0.50 : 1.0;
+        var hierActive = Boolean(crossesScaleUp || fabricMode === 'scale_out_rdma');
+        var fHier2Stage = 0.228;
+        var fHier3Stage = 0.147;
+        fSparseEff = hierActive
+          ? (cfg.causal ? fHier3Stage : fHier2Stage)
+          : (cfg.sparse_enabled ? fPrunePacked : fPruneSingleDoc);
+
+        var fracSp = (cp - 1.0) / cp;
+        var vMainSpFwd = fracSp * cfg.B * cfg.N * sKvGlobalTok * fSparseEff;
+        var vIdxSpFwd = fracSp * cfg.B * cfg.N * sIdxTok * fSparseEff;
+        if (cfg.swa_enabled) {
+          var vSwaSp = cfg.B * swaHaloToks * sKvRawTok;
+          vMainSpFwd = swaRatio * vSwaSp + fullRatio * vMainSpFwd;
+        }
+        cpBytesFwdLayer = vMainSpFwd + vIdxSpFwd;
+        cpBytesBwdLayer = ringBwdMult * cpBytesFwdLayer;
+
+        var spLat = Math.max(1.0, Math.min(cp - 1, 4)) * (cpLink.alpha_p2p_us / 1e3);
+        var tMainSpFwd = spLat + vMainSpFwd / (cpLink.bw_eff_gbs * 1e6);
+        var tIdxSpFwd = (vIdxSpFwd > 0) ? ((cpLink.alpha_p2p_us / 1e3) + vIdxSpFwd / (cpLink.bw_eff_gbs * 1e6)) : 0.0;
+        var tSpBwd = spLat + cpBytesBwdLayer / (cpLink.bw_eff_gbs * 1e6);
+        // Intra-node DMA fan-out / pre-striping cost when 3-stage hierarchical active
+        var tIntraDmaMs = 0.0;
+        if (hierActive && effectiveHasScaleUp) {
+          var dmaLink = resolveInterconnectProfile(hw, true, Math.min(suDomain, cp));
+          var vIntraDma = fracSp * cfg.B * cfg.N * (sKvGlobalTok + sIdxTok) * fPrunePacked * 0.25;
+          tIntraDmaMs = (dmaLink.alpha_p2p_us / 1e3) + vIntraDma / (dmaLink.bw_eff_gbs * 1e6);
+        }
+        cpRawFwdLayerMs = tMainSpFwd + tIdxSpFwd + tIntraDmaMs;
+        cpRawBwdLayerMs = tSpBwd + ringBwdMult * tIntraDmaMs;
+
+        // Cross-branch overlap: Main KV overlaps Main comp + Idx score+TopK; Idx K overlaps Main QKV proj (~0.5*Main)
+        var hideWinMainF = tFwdMainLayerMs + tFwdIdxLayerMs;
+        var hideWinIdxF = 0.5 * tFwdMainLayerMs + tFwdIdxLayerMs;
+        var klPrefetchBonus = (cfg.kl_bwd_enabled && ctx.idxActive) ? 1.35 : 1.0;
+        var hideWinBwd = tBwdLayerMs * klPrefetchBonus;
+
+        cpExposedFwdLayerMs = Math.max(0.0, tMainSpFwd - hideWinMainF) + Math.max(0.0, tIdxSpFwd - hideWinIdxF) + Math.max(0.0, tIntraDmaMs - 0.5 * tFwdLayerMs);
+        cpExposedBwdLayerMs = Math.max(0.0, cpRawBwdLayerMs - hideWinBwd);
+        rHideFwd = (cpRawFwdLayerMs > 1e-12) ? ((tFwdLayerMs + (ctx.idxActive ? 0.5 * tFwdMainLayerMs : 0.0)) / cpRawFwdLayerMs) : 999.0;
+        rHideBwd = (cpRawBwdLayerMs > 1e-12) ? (hideWinBwd / cpRawBwdLayerMs) : 999.0;
+        rHideTrain = Math.min(rHideFwd, rHideBwd);
+
+        magisparseDetail = {
+          f_prune_packed: fPrunePacked,
+          f_prune_single_doc: fPruneSingleDoc,
+          f_hier_2stage_mean: fHier2Stage,
+          f_hier_3stage_peak: fHier3Stage,
+          f_effective: fSparseEff,
+          hier_active: hierActive,
+          idx_clipped: true,
+          cross_branch_overlap: true,
+          kl_bwd_prefetch_overlap: Boolean(cfg.kl_bwd_enabled && ctx.idxActive)
+        };
+      } else {
+        // topk_union (MSA2 Figs 16-17): 0.204x at N>=512K, saturating to >0.95x when N<100K!
+        var fTopk = 1.0;
+        if (!cfg.sparse_enabled) {
+          fTopk = 1.0;
+          topkUnionSaturated = true;
+        } else if (cfg.N < 102400) {
+          fTopk = 0.96;
+          topkUnionSaturated = true;
+        } else if (cfg.N >= 524288) {
+          fTopk = 0.204;
+          topkUnionSaturated = false;
+        } else {
+          var tLogU = (Math.log2(cfg.N) - Math.log2(102400)) / (Math.log2(524288) - Math.log2(102400));
+          fTopk = 0.96 - clamp(tLogU, 0.0, 1.0) * (0.96 - 0.204);
+          topkUnionSaturated = (fTopk >= 0.85);
+        }
+        fSparseEff = fTopk;
+        var fracTu = (cp - 1.0) / cp;
+        var vTuMain = fracTu * cfg.B * cfg.N * sKvGlobalTok * fTopk;
+        var vTuIdx = fracTu * cfg.B * cfg.N * sIdxTok * (cfg.causal ? 0.313 : 1.0);
+        cpBytesFwdLayer = vTuMain + vTuIdx;
+        cpBytesBwdLayer = ringBwdMult * cpBytesFwdLayer;
+        // Device-initiated per-layer metadata union overhead (+0.015 ms + alpha_a2a)
+        var devMetaMs = 0.015 + (cpLink.alpha_a2a_us / 1e3);
+        cpRawFwdLayerMs = devMetaMs + cpBytesFwdLayer / (cpLink.bw_eff_gbs * 1e6);
+        cpRawBwdLayerMs = devMetaMs + cpBytesBwdLayer / (cpLink.bw_eff_gbs * 1e6);
+        cpExposedFwdLayerMs = Math.max(devMetaMs, cpRawFwdLayerMs - tFwdLayerMs);
+        cpExposedBwdLayerMs = Math.max(devMetaMs, cpRawBwdLayerMs - tBwdLayerMs);
+        rHideFwd = (cpRawFwdLayerMs > 1e-12) ? (tFwdLayerMs / cpRawFwdLayerMs) : 999.0;
+        rHideBwd = (cpRawBwdLayerMs > 1e-12) ? (tBwdLayerMs / cpRawBwdLayerMs) : 999.0;
+        rHideTrain = Math.min(rHideFwd, rHideBwd);
+      }
+    }
+
+    var cpCommRawMs = L_tr * (cpRawFwdLayerMs + cpRawBwdLayerMs);
+    var cpCommExposedFwdMs = L_tr * cpExposedFwdLayerMs;
+    var cpCommExposedBwdMs = L_tr * cpExposedBwdLayerMs;
+    var cpCommExposedMs = cpCommExposedFwdMs + cpCommExposedBwdMs;
+
+    var tCommRawMs = tpCommRawMs + cpCommRawMs;
+    var tCommExposedMs = tpCommExposedMs + cpCommExposedMs;
+    var tTotalMs = tCompTotalMs + tCommExposedMs;
+    var commOverheadPct = (tTotalMs > 1e-9) ? (tCommExposedMs / tTotalMs) * 100.0 : 0.0;
+    var trainNetSpeedup = (tTotalMs > 1e-9) ? (tComp1xMs / tTotalMs) : 1.0;
+    var scalingEfficiencyPct = (world > 0) ? (trainNetSpeedup / world) * 100.0 : 100.0;
+
+    // Training activation memory per GPU (GiB): SP shards input/residual by 1/tp; CP shards seq by 1/cp.
+    // With recompute_p=true (FlashAttention selective checkpointing), only 1 active layer holds full QKV/O
+    // while checkpointed layers retain compact input+residual hidden states (2 * d_model * actTpShard).
+    var actTpShard = spEnabled ? (1.0 / tp) : 1.0;
+    var actCheckpointLayerBytes = 2.0 * cfg.B * nLoc * dModel * bComm * actTpShard;
+    var actAttnQkvLayerBytes = cfg.B * nLoc * (hQLoc * (ctx.d_k_bwd + ctx.d_v_bwd) * bComm + hKvLoc * dKvTrainComm * bComm + hQLoc * 4.0);
+    var actQkvStoredLayers = cfg.recompute_p ? 1 : L_tr;
+    var actMemPerGpuGib =
+      ((L_tr * actCheckpointLayerBytes + actQkvStoredLayers * actAttnQkvLayerBytes) / GIB) +
+      (ctx.oBufActiveGib / Math.max(1, cp)) +
+      (ctx.pSavedModelTotalGib * (tpQRatio / Math.max(1, cp)));
+
+    var vramCapGib = hw.vram_gb * 0.85;
+    var feasibleStatus = 'pass';
+    var feasibleLabel = (world === 1) ? '单卡基线' : '高效可行';
+    var notes = [];
+
+    if (!headFeasible) {
+      feasibleStatus = 'fail';
+      feasibleLabel = '不可行 (头数不足)';
+      notes.push(headFailReason);
+    } else if (actMemPerGpuGib > vramCapGib) {
+      feasibleStatus = 'fail';
+      feasibleLabel = '激活显存超限';
+      notes.push('单卡激活显存 ' + actMemPerGpuGib.toFixed(1) + ' GiB 超出 85% 显存上限 (' + vramCapGib.toFixed(1) + ' GiB), 建议开启 SP/重计算或增大 CP');
+    } else if (world > 1 && commOverheadPct > 55.0) {
+      feasibleStatus = 'fail';
+      feasibleLabel = '通信墙失速';
+      notes.push('暴露通信占比达 ' + commOverheadPct.toFixed(1) + '% (>55%), 扩展效率仅 ' + scalingEfficiencyPct.toFixed(1) + '%');
+    } else {
+      if (world > 1 && (commOverheadPct > 25.0 || scalingEfficiencyPct < 55.0)) {
+        feasibleStatus = 'warn';
+        notes.push('暴露通信占比 ' + commOverheadPct.toFixed(1) + '% (扩展效率 ' + scalingEfficiencyPct.toFixed(1) + '%)');
+      }
+      if (causalLoadImbalanceX > 1.05) {
+        feasibleStatus = 'warn';
+        notes.push('朴素 Ring 存在 ' + causalLoadImbalanceX.toFixed(2) + 'x 因果负载失衡, 建议改用 ZigZag Ring');
+      }
+      if ((scheme === 'ulysses' || scheme === 'usp') && cpU > 1 && kvDupUlysses > 1.01) {
+        feasibleStatus = 'warn';
+        notes.push('H_kv=' + cfg.H_kv + ' 触发 ' + kvDupUlysses.toFixed(0) + 'x Ulysses KV 复制 (反 Ulysses 架构, 建议改用 Latent/Shared-KV Ring 或 MagiSparse CP)');
+      }
+      if (scheme === 'topk_union' && topkUnionSaturated) {
+        feasibleStatus = 'warn';
+        notes.push('N=' + formatContextLabel(cfg.N) + ' < 100K 时 TopK-Union 块并集饱和至 >95% 全量通信 (MSA2 Fig 16), 建议改用 MagiSparse 因果剪枝');
+      }
+      if (rHideTrain !== null && cp > 1 && scheme !== 'ulysses' && rHideTrain < 1.0) {
+        if (feasibleStatus === 'pass') feasibleStatus = 'warn';
+        notes.push('训练 CP 掩盖不足 (R_hide_fwd=' + (rHideFwd !== null ? rHideFwd.toFixed(2) : '0') + ', R_hide_bwd=' + (rHideBwd !== null ? rHideBwd.toFixed(2) : '0') + ')');
+      }
+      if (tp > 1 && !spEnabled) {
+        if (feasibleStatus === 'pass') feasibleStatus = 'warn';
+        notes.push('未开启 Megatron SP, 残差/LayerNorm 激活未按 1/TP 切分且无法重叠 GEMM-RS');
+      }
+      if (tp > 1 && kvDupMain > 1.01) {
+        if (feasibleStatus === 'pass') feasibleStatus = 'warn';
+        notes.push('TP=' + tp + ' 触发 ' + kvDupMain.toFixed(1) + 'x KV 复制');
+      }
+      if (crossesScaleUp && fabricMode === 'auto') {
+        notes.push('world=' + world + ' 跨越 ' + suDomain + ' 卡 Scale-Up 域, CP 溢出至 ' + cpLink.link_label);
+      }
+      if (feasibleStatus === 'warn') {
+        feasibleLabel = '受限 / 需调优';
+      }
+    }
+
+    var activeFabricLabel = (cp > 1)
+      ? ((scheme === 'usp' && uspBreakdown && cpU > 1 && cpR > 1)
+        ? (uspBreakdown.intra_link_label + ' + ' + uspBreakdown.inter_link_label)
+        : cpLink.link_label)
+      : tpLink.link_label;
+
+    var verdictNote = (notes.length > 0)
+      ? notes.join('; ') + '.'
+      : (world === 1
+        ? ('单卡训练基线: Fwd+Bwd ' + tCompTotalMs.toFixed(1) + ' ms, 激活显存 ' + actMemPerGpuGib.toFixed(2) + ' GiB.')
+        : ('净加速 ' + trainNetSpeedup.toFixed(2) + 'x (扩展效率 ' + scalingEfficiencyPct.toFixed(1) + '%), 暴露通信 ' + commOverheadPct.toFixed(1) + '%, 单卡激活 ' + actMemPerGpuGib.toFixed(2) + ' GiB.'));
+
+    return {
+      tp: tp,
+      cp: cp,
+      world_size: world,
+      cp_scheme: scheme,
+      fabric_mode: fabricMode,
+      sp_enabled: spEnabled,
+      usp_u: cpU,
+      usp_r: cpR,
+      crosses_scale_up_domain: crossesScaleUp,
+      link_label: activeFabricLabel,
+      tp_link_label: tpLink.link_label,
+      cp_link_label: cpLink.link_label,
+      bw_eff_gbs: (cp > 1) ? cpLink.bw_eff_gbs : tpLink.bw_eff_gbs,
+      head_feasible: headFeasible,
+      ulysses_idx_head_short: ulyIdxHeadShort,
+      kv_dup_main: kvDupMain,
+      kv_dup_ulysses: kvDupUlysses,
+      causal_load_imbalance_x: causalLoadImbalanceX,
+      t_fwd_local_ms: tFwdLocalMs,
+      t_bwd_local_ms: tBwdLocalMs,
+      t_comp_total_ms: tCompTotalMs,
+      tp_comm_bytes_layer: tpCommBytesLayer,
+      tp_comm_bytes_full_layer: tpCommBytesFullLayer,
+      tp_comm_fwd_ms: tpCommFwdMs,
+      tp_comm_bwd_ms: tpCommBwdMs,
+      tp_comm_exposed_ms: tpCommExposedMs,
+      cp_comm_bytes_fwd_layer: cpBytesFwdLayer,
+      cp_comm_bytes_bwd_layer: cpBytesBwdLayer,
+      cp_comm_bytes_layer: cpBytesFwdLayer + cpBytesBwdLayer,
+      t_exposed_fwd_ms: tpCommFwdMs + cpCommExposedFwdMs,
+      t_exposed_bwd_ms: tpCommBwdMs + cpCommExposedBwdMs,
+      r_hide_fwd: rHideFwd,
+      r_hide_bwd: rHideBwd,
+      r_hide_train: rHideTrain,
+      swa_halo_hops: swaHaloHops,
+      f_sparse_eff: fSparseEff,
+      topk_union_saturated: topkUnionSaturated,
+      magisparse_detail: magisparseDetail,
+      usp_breakdown: uspBreakdown,
+      t_comm_raw_ms: tCommRawMs,
+      t_comm_exposed_ms: tCommExposedMs,
+      t_total_ms: tTotalMs,
+      comm_overhead_pct: commOverheadPct,
+      train_net_speedup: trainNetSpeedup,
+      scaling_efficiency_pct: scalingEfficiencyPct,
+      act_mem_per_gpu_gib: actMemPerGpuGib,
+      feasible_status: feasibleStatus,
+      feasible_label: feasibleLabel,
+      verdict_note: verdictNote
+    };
+  }
+
+  function buildTrainingParallelSuite(ctx) {
+    var cfg = ctx.cfg;
+    var hw = ctx.hw;
+    var world = cfg.train_tp_size * cfg.train_cp_size;
+    var pRef = (world > 1) ? world : 8;
+    var evalTp = (world > 1) ? cfg.train_tp_size : 1;
+    var evalCp = (world > 1) ? cfg.train_cp_size : 8;
+    var suDomain = Math.max(1, hw.scale_up_domain_size);
+    var scaleOutProfile = resolveScaleOutProfile(hw, cfg, Math.max(2, evalCp));
+
+    var active = evaluateTrainingParallelPoint(
+      ctx, cfg.train_tp_size, cfg.train_cp_size, cfg.train_cp_scheme, 'auto', cfg.train_usp_ulysses, cfg.train_sp_enabled
+    );
+    var evalPoint = (world > 1)
+      ? active
+      : evaluateTrainingParallelPoint(ctx, evalTp, evalCp, cfg.train_cp_scheme, 'auto', cfg.train_usp_ulysses, cfg.train_sp_enabled);
+
+    var fabricCompare = {
+      scale_up: evaluateTrainingParallelPoint(ctx, evalTp, evalCp, cfg.train_cp_scheme, 'scale_up', cfg.train_usp_ulysses, cfg.train_sp_enabled),
+      scale_out_rdma: evaluateTrainingParallelPoint(ctx, evalTp, evalCp, cfg.train_cp_scheme, 'scale_out_rdma', cfg.train_usp_ulysses, cfg.train_sp_enabled),
+      pcie_only: evaluateTrainingParallelPoint(ctx, evalTp, evalCp, cfg.train_cp_scheme, 'pcie_only', cfg.train_usp_ulysses, cfg.train_sp_enabled)
+    };
+
+    // Build clean strategy matrix across all protocols & fabrics
+    var tpOnlyDeg = Math.min(pRef, 16);
+    var hybTp = (pRef >= 8) ? 2 : ((pRef >= 4) ? 2 : 1);
+    if (cfg.H_kv >= 4 && pRef >= 8) hybTp = Math.min(4, pRef / 2);
+    var hybCp = Math.max(1, Math.floor(pRef / hybTp));
+    var hybScheme = cfg.sparse_enabled ? 'sparse_dispatch' : 'zigzag_ring';
+
+    var rowSpecs = [
+      { id: 'single_1x', label: 'Single (1x 训练基线)', tp: 1, cp: 1, cp_scheme: 'zigzag_ring', sp: true },
+      { id: 'tp_sp', label: 'TP=' + tpOnlyDeg + ' + Megatron SP', tp: tpOnlyDeg, cp: 1, cp_scheme: 'zigzag_ring', sp: true },
+      { id: 'cp_ring', label: 'CP-Ring=' + pRef + ' (朴素环)', tp: 1, cp: pRef, cp_scheme: 'ring', sp: true },
+      { id: 'cp_zigzag', label: 'CP-ZigZag=' + pRef + ' (均衡因果环)', tp: 1, cp: pRef, cp_scheme: 'zigzag_ring', sp: true },
+      { id: 'cp_ulysses', label: 'CP-Ulysses=' + pRef + ' (A2A)', tp: 1, cp: pRef, cp_scheme: 'ulysses', sp: true },
+      { id: 'cp_usp', label: 'CP-USP=' + pRef + ' (2D Ulysses x Ring)', tp: 1, cp: pRef, cp_scheme: 'usp', sp: true },
+      { id: 'cp_sparse_dispatch', label: 'CP-MagiSparse=' + pRef + ' (因果剪枝+分层)', tp: 1, cp: pRef, cp_scheme: 'sparse_dispatch', sp: true },
+      { id: 'cp_topk_union', label: 'CP-TopK-Union=' + pRef + ' (块并集)', tp: 1, cp: pRef, cp_scheme: 'topk_union', sp: true }
+    ];
+    if (hybTp > 1 && hybCp > 1 && hybTp * hybCp === pRef) {
+      rowSpecs.push({
+        id: 'hybrid_tp_cp',
+        label: 'Hybrid TP=' + hybTp + ' x CP=' + hybCp + ' (' + (hybScheme === 'sparse_dispatch' ? 'MagiSparse' : 'ZigZag') + ')',
+        tp: hybTp,
+        cp: hybCp,
+        cp_scheme: hybScheme,
+        sp: true
+      });
+    }
+
+    var strategyMatrix = [];
+    for (var i = 0; i < rowSpecs.length; i++) {
+      var sp = rowSpecs[i];
+      var ptAuto = evaluateTrainingParallelPoint(ctx, sp.tp, sp.cp, sp.cp_scheme, 'auto', cfg.train_usp_ulysses, sp.sp);
+      var ptSu = evaluateTrainingParallelPoint(ctx, sp.tp, sp.cp, sp.cp_scheme, 'scale_up', cfg.train_usp_ulysses, sp.sp);
+      var ptSo = evaluateTrainingParallelPoint(ctx, sp.tp, sp.cp, sp.cp_scheme, 'scale_out_rdma', cfg.train_usp_ulysses, sp.sp);
+      var ptPcie = evaluateTrainingParallelPoint(ctx, sp.tp, sp.cp, sp.cp_scheme, 'pcie_only', cfg.train_usp_ulysses, sp.sp);
+      strategyMatrix.push({
+        id: sp.id,
+        label: sp.label,
+        tp: sp.tp,
+        cp: sp.cp,
+        cp_scheme: sp.cp_scheme,
+        sp_enabled: sp.sp,
+        active: ptAuto,
+        scale_up: ptSu,
+        scale_out_rdma: ptSo,
+        pcie_only: ptPcie
+      });
+    }
+
+    var pickTrainRec = function (fieldKey) {
+      var bestRow = null;
+      var bestScore = -1e12;
+      for (var ri = 0; ri < strategyMatrix.length; ri++) {
+        var row = strategyMatrix[ri];
+        var pt = row[fieldKey];
+        if (!pt || pt.feasible_status === 'fail') continue;
+        // Skip single_1x unless nothing multi-GPU is feasible
+        var isMulti = (row.tp * row.cp > 1);
+        var stBonus = (pt.feasible_status === 'pass') ? 1000.0 : 250.0;
+        var multiBonus = isMulti ? 100.0 : 0.0;
+        var sc = stBonus + multiBonus + pt.train_net_speedup * 40.0 - pt.comm_overhead_pct * 1.5 - (pt.kv_dup_main - 1.0) * 15.0;
+        if (!bestRow || sc > bestScore + 1e-9) {
+          bestScore = sc;
+          bestRow = row;
+        }
+      }
+      if (!bestRow) {
+        // Fallback: pick lowest-activation, highest-speedup head-feasible candidate if all exceed 1-node VRAM
+        for (var fi = 0; fi < strategyMatrix.length; fi++) {
+          var fRow = strategyMatrix[fi];
+          var fPt = fRow[fieldKey];
+          if (!fPt || !fPt.head_feasible) continue;
+          var fSc = fPt.train_net_speedup * 40.0 - fPt.act_mem_per_gpu_gib * 2.0 - fPt.comm_overhead_pct;
+          if (!bestRow || fSc > bestScore + 1e-9) {
+            bestScore = fSc;
+            bestRow = fRow;
+          }
+        }
+        if (!bestRow) bestRow = strategyMatrix[0];
+      }
+      var bPt = bestRow[fieldKey];
+      return {
+        feasible: bPt.feasible_status !== 'fail',
+        id: bestRow.id,
+        label: bestRow.label,
+        tp: bestRow.tp,
+        cp: bestRow.cp,
+        cp_scheme: bestRow.cp_scheme,
+        status: bPt.feasible_status,
+        train_net_speedup: bPt.train_net_speedup,
+        comm_overhead_pct: bPt.comm_overhead_pct,
+        scaling_efficiency_pct: bPt.scaling_efficiency_pct,
+        reason: bestRow.label + ': 净加速 ' + bPt.train_net_speedup.toFixed(2) + 'x, 暴露通信 ' + bPt.comm_overhead_pct.toFixed(1) + '%, 效率 ' + bPt.scaling_efficiency_pct.toFixed(1) + '% (' + bPt.feasible_label + ').'
+      };
+    };
+
+    return {
+      tp_size: cfg.train_tp_size,
+      cp_size: cfg.train_cp_size,
+      world_size: world,
+      p_ref: pRef,
+      eval_tp: evalTp,
+      eval_cp: evalCp,
+      cp_scheme: cfg.train_cp_scheme,
+      usp_u: evalPoint.usp_u,
+      usp_r: evalPoint.usp_r,
+      sp_enabled: cfg.train_sp_enabled,
+      crosses_scale_up_domain: (evalTp * evalCp > suDomain),
+      active_crosses_scale_up_domain: (world > suDomain),
+      scale_up_domain_size: suDomain,
+      fabric_label: evalPoint.link_label,
+      scale_out_profile: scaleOutProfile,
+      active: active,
+      eval_point: evalPoint,
+      fabric_compare: fabricCompare,
+      strategy_matrix: strategyMatrix,
+      recommended_strategy: {
+        active: pickTrainRec('active'),
+        scale_up: pickTrainRec('scale_up'),
+        scale_out: pickTrainRec('scale_out_rdma'),
+        pcie_only: pickTrainRec('pcie_only')
+      }
+    };
+  }
+
+  /**
+   * Evaluate Prefill-Decode (PD) Disaggregation KV-Transfer, MSA2 App A Eq 28 Prefix-Cache BW Law,
+   * MFlashKV Tail Warm-Up (<= 512 MiB), and DP-Attention / AFD EP16 summary.
+   */
+  function evaluatePdDisagg(ctx, parActive) {
+    var cfg = ctx.cfg;
+    var hw = ctx.hw;
+    var kvGibReq = Math.max(0.0, ctx.kvGibFullSingle);
+    var kvBytesReq = kvGibReq * GIB;
+    var kvBytesPerTok = kvBytesReq / Math.max(1, cfg.N);
+    var kvMbReq = kvBytesReq / 1e6;
+    var kvMibReq = kvBytesReq / MIB;
+    var kvGbBatch = (kvBytesReq * cfg.B) / 1e9;
+
+    var suLink = resolveInterconnectProfile(hw, true, 2);
+    var soLink = resolveScaleOutProfile(hw, cfg, 2);
+    var pcieLink = resolveInterconnectProfile(hw, false, 2);
+
+    var tXferSuMs = (suLink.alpha_p2p_us / 1e3) + kvBytesReq / (suLink.bw_eff_gbs * 1e6);
+    var tXferRdmaMs = (soLink.alpha_p2p_base_us / 1e3) + kvBytesReq / (soLink.bw_eff_gbs * 1e6);
+    var tXferRdma400Ms = (5.0 / 1e3) + kvBytesReq / (40.0 * 1e6);
+    var tXferRdma800Ms = (3.5 / 1e3) + kvBytesReq / (80.0 * 1e6);
+    var tXferPcieMs = (pcieLink.alpha_p2p_us / 1e3) + kvBytesReq / (pcieLink.bw_eff_gbs * 1e6);
+
+    var isMulti = (cfg.tp_size * cfg.cp_size > 1);
+    var ttftPrefillMs = isMulti ? parActive.pre_total_ms : ctx.preTTotalEffMs;
+    var xferToTtftRdmaPct = (ttftPrefillMs > 1e-9) ? (tXferRdmaMs / ttftPrefillMs) * 100.0 : 0.0;
+    var xferToTtftSuPct = (ttftPrefillMs > 1e-9) ? (tXferSuMs / ttftPrefillMs) * 100.0 : 0.0;
+
+    var lEff = Math.max(1, ctx.L_pre);
+    var pipeHideBudgetMs = ((lEff - 1.0) / lEff) * ttftPrefillMs;
+    var tExposedPipeRdmaMs = Math.max(0.0, tXferRdmaMs - pipeHideBudgetMs);
+    var tExposedPipeSuMs = Math.max(0.0, tXferSuMs - pipeHideBudgetMs);
+
+    // MSA2 App A Eq 28 Prefix-Cache Read-BW Constraint: b_p(h) = (h / (1-h)) * mu_p * s_tok <= B_io
+    var muPTokS = (ttftPrefillMs > 1e-9) ? (cfg.N / (ttftPrefillMs * 1e-3)) : 0.0;
+    var baseBwGbs = (muPTokS * kvBytesPerTok) / 1e9;
+    var bwH50 = (0.50 / 0.50) * baseBwGbs;
+    var bwH80 = (0.80 / 0.20) * baseBwGbs;
+    var bwH90 = (0.90 / 0.10) * baseBwGbs;
+    var hMaxRdma = (baseBwGbs > 1e-9) ? (soLink.bw_eff_gbs / (soLink.bw_eff_gbs + baseBwGbs)) : 0.999;
+
+    // MFlashKV Tail Warm-Up (<= 512 MiB/req capped at 2048 blocks/L when SSD offload active, else full KV)
+    var mflashkvTailMib = kvMibReq;
+    if (ctx.ssdOffloadActive) {
+      var blocksCapLayer = Math.min(2048, Math.ceil(cfg.N / Math.max(1, cfg.B_k)));
+      var tailEstMib = (ctx.L_kv_physical_sources * blocksCapLayer * ctx.blockBytes) / MIB;
+      mflashkvTailMib = Math.min(512.0, kvMibReq, Math.max(0.01, tailEstMib));
+    }
+    var mflashkvTailRdmaMs = (soLink.alpha_p2p_base_us / 1e3) + (mflashkvTailMib * MIB) / (soLink.bw_eff_gbs * 1e6);
+
+    // DP-Attention + AFD EP16 / INT8 Combine summary
+    var dpAttnSummary = {
+      enabled: Boolean(cfg.dp_attn_enabled),
+      attn_tp_comm_us: 0.0,
+      attn_kv_dup_x: 1.0,
+      g_loc: ctx.G_dec,
+      mma_util: ctx.decMmaUtil,
+      fits_single_gpu_vram: (ctx.kvGibBin <= hw.vram_gb * 0.85),
+      afd_note: 'DP-Attention (TP=1 Attention, 0 Attention TP comm, 1.0x KV) + AFD EP16 / INT8 Combine (M4 Sec 3.3.3)'
+    };
+
+    // Recommended P:D instance ratio based on Prefill TTFT vs 64-token Decode window
+    var decStepMs = Math.max(0.05, isMulti ? parActive.dec_lookahead_model_ms : ctx.decTLookaheadCritMs);
+    var pdRawRatio = ttftPrefillMs / Math.max(1.0, decStepMs * 64.0);
+    var recRatio = '1:1';
+    if (pdRawRatio >= 3.5) recRatio = '4:1';
+    else if (pdRawRatio >= 2.2) recRatio = '3:1';
+    else if (pdRawRatio >= 1.4) recRatio = '2:1';
+    else if (pdRawRatio <= 0.35) recRatio = '1:4';
+    else if (pdRawRatio <= 0.65) recRatio = '1:2';
+
+    var effTransferMs = ctx.ssdOffloadActive ? mflashkvTailRdmaMs : tXferRdmaMs;
+    var effExposedMs = ctx.ssdOffloadActive ? Math.max(0.0, mflashkvTailRdmaMs - pipeHideBudgetMs) : tExposedPipeRdmaMs;
+    var feasibleStatus = 'pass';
+    var verdictNote = '';
+    if (!ctx.ssdOffloadActive && (tXferRdmaMs > 5000.0 || (tExposedPipeRdmaMs > 0.25 * ttftPrefillMs && tXferRdmaMs > 2000.0))) {
+      feasibleStatus = 'fail';
+      verdictNote = '单请求全量 KV 达 ' + kvGibReq.toFixed(2) + ' GiB, ' + soLink.proto + ' 传输需 ' + tXferRdmaMs.toFixed(0) + ' ms (逐层流水后仍暴露 ' + tExposedPipeRdmaMs.toFixed(0) + ' ms), 强烈建议启用 MLA/Shared-KV/CSA2 压缩或 MFlashKV 尾块预热 (<=512 MiB).';
+    } else if (!ctx.ssdOffloadActive && (tXferRdmaMs > 1000.0 || tExposedPipeRdmaMs > 0.05 * ttftPrefillMs || xferToTtftRdmaPct > 25.0)) {
+      feasibleStatus = 'warn';
+      verdictNote = '单请求 KV ' + kvGibReq.toFixed(2) + ' GiB 经 ' + soLink.proto + ' 传输需 ' + tXferRdmaMs.toFixed(1) + ' ms (占 TTFT ' + xferToTtftRdmaPct.toFixed(1) + '%, 流水暴露 ' + tExposedPipeRdmaMs.toFixed(1) + ' ms), 建议开启逐层异步流式传输或升级 800G RDMA / NVL72 域内 PD.';
+    } else {
+      verdictNote = ctx.ssdOffloadActive
+        ? ('MFlashKV 尾块热启动仅迁移 ' + mflashkvTailMib.toFixed(1) + ' MiB (' + mflashkvTailRdmaMs.toFixed(1) + ' ms @ ' + soLink.proto + ', 全量逻辑 KV ' + kvGibReq.toFixed(2) + ' GiB 驻留共享 SSD 池), 完美规避 PD 跨机传输墙.')
+        : ('单请求 KV 仅 ' + kvGibReq.toFixed(2) + ' GiB, ' + soLink.proto + ' 传输 ' + tXferRdmaMs.toFixed(1) + ' ms (占 TTFT ' + xferToTtftRdmaPct.toFixed(1) + '%, 逐层流水暴露 ' + tExposedPipeRdmaMs.toFixed(1) + ' ms), 支持高吞吐 PD 分离 (建议 P:D=' + recRatio + ').');
+    }
+
+    return {
+      enabled: Boolean(cfg.pd_disagg_enabled),
+      kv_bytes_per_tok_model: kvBytesPerTok,
+      kv_transfer_bytes_per_req: kvBytesReq,
+      kv_transfer_mb_per_req: kvMbReq,
+      kv_transfer_mib_per_req: kvMibReq,
+      kv_transfer_gib_per_req: kvGibReq,
+      kv_transfer_gb_batch: kvGbBatch,
+      scale_out_proto: soLink.proto,
+      scale_out_bw_eff_gbs: soLink.bw_eff_gbs,
+      scale_up_bw_eff_gbs: suLink.bw_eff_gbs,
+      t_xfer_scaleup_ms: tXferSuMs,
+      t_xfer_rdma_ms: tXferRdmaMs,
+      t_xfer_rdma_400g_ms: tXferRdma400Ms,
+      t_xfer_rdma_800g_ms: tXferRdma800Ms,
+      t_xfer_pcie_ms: tXferPcieMs,
+      ttft_prefill_ms: ttftPrefillMs,
+      xfer_to_ttft_rdma_pct: xferToTtftRdmaPct,
+      xfer_to_ttft_scaleup_pct: xferToTtftSuPct,
+      t_exposed_pipeline_rdma_ms: tExposedPipeRdmaMs,
+      t_exposed_pipeline_scaleup_ms: tExposedPipeSuMs,
+      effective_xfer_rdma_ms: effTransferMs,
+      effective_exposed_rdma_ms: effExposedMs,
+      prefix_cache_bw_gbs: {
+        h50: bwH50,
+        h80: bwH80,
+        h90: bwH90,
+        mu_p_tok_s: muPTokS,
+        rdma_bw_gbs: soLink.bw_eff_gbs,
+        h_max_rdma: hMaxRdma
+      },
+      mflashkv_tail_warmup_mib: mflashkvTailMib,
+      mflashkv_tail_warmup_t_rdma_ms: mflashkvTailRdmaMs,
+      dp_attn_summary: dpAttnSummary,
+      recommended_p_to_d_ratio: recRatio,
+      feasible_status: feasibleStatus,
+      verdict_note: verdictNote
+    };
+  }
+
+  /**
+   * Build the 6 structured Communication Constraint Cards (result.comm_constraints).
+   * Strictly separate from constraints_check (length 7 locked!).
+   * All formula_latex and formula_live_latex are strictly KaTeX-safe (pure ASCII inside \text{}, zero NaN/Infinity).
+   */
+  function buildCommConstraints(ctx, parSuite, trainPar, pdDisagg) {
+    var cfg = ctx.cfg;
+    var hw = ctx.hw;
+    var parActive = parSuite.inference_parallel.active;
+    var tpPairSu = parSuite.scale_up_compare.tp_pair.with_scale_up;
+    var cpPairSu = parSuite.scale_up_compare.cp_pair.with_scale_up;
+    var trainEval = trainPar.eval_point;
+    var trainRefTp = Math.max(cfg.tp_size, cfg.train_tp_size, 1);
+    var evalTpForCc1 = (trainRefTp > 1) ? trainRefTp : parSuite.inference_parallel.p_ref;
+    var tpAllocCc1 = allocateHeadPlacement(cfg.H_q, cfg.H_kv, evalTpForCc1);
+    var kvDupCc1 = tpAllocCc1.kv_dup_cluster;
+    var gLocCc1 = tpAllocCc1.q_max / Math.max(1, tpAllocCc1.j_max);
+    var gCollapseCc1 = ctx.G / Math.max(1e-6, gLocCc1);
+
+    var cards = [];
+
+    // CC1: TP KV Replication & G_loc Collapse
+    var cc1ActiveTp = (cfg.tp_size > 1) ? cfg.tp_size : ((cfg.train_tp_size > 1) ? cfg.train_tp_size : 1);
+    var cc1Status = 'pass';
+    if (cc1ActiveTp > 1 && kvDupCc1 >= 4.0) cc1Status = 'fail';
+    else if (kvDupCc1 > 1.01) cc1Status = (cc1ActiveTp > 1) ? 'warn' : 'warn';
+    if (cfg.dp_attn_enabled && cfg.tp_size === 1 && cfg.train_tp_size === 1) cc1Status = 'pass';
+    cards.push({
+      id: 'cc1_tp_kv_dup',
+      index: 1,
+      name: '通信约束 1: TP KV 复制与 G_loc 坍缩墙',
+      short_name: 'TP KV 复制墙',
+      kicker: 'COMM 01 | TP KV REPLICATION',
+      scope: 'Both',
+      status: cc1Status,
+      actual_str: 'TP=' + evalTpForCc1 + ': ' + kvDupCc1.toFixed(1) + 'x KV / G_loc=' + gLocCc1.toFixed(1),
+      limit_str: 'TP <= H_kv (' + cfg.H_kv + ') -> 1.0x KV',
+      margin_str: (kvDupCc1 <= 1.01) ? '零复制 (0% 冗余)' : ('+' + ((kvDupCc1 - 1.0) * 100).toFixed(0) + '% KV / AI 缩 ' + gCollapseCc1.toFixed(1) + 'x'),
+      formula_latex: '\\mathrm{dup}_{\\mathrm{KV}} = \\frac{\\mathrm{TP}\\lceil H_{\\mathrm{kv}}/\\mathrm{TP}\\rceil}{H_{\\mathrm{kv}}}, \\quad G_{\\mathrm{loc}} = \\frac{H_q / \\mathrm{TP}}{\\lceil H_{\\mathrm{kv}}/\\mathrm{TP}\\rceil}',
+      formula_live_latex: '\\mathrm{TP} = ' + texNumSafe(evalTpForCc1) + ', \\; H_{\\mathrm{kv}} = ' + texNumSafe(cfg.H_kv) + ' \\Rightarrow \\mathrm{dup}_{\\mathrm{KV}} = ' + texNumSafe(kvDupCc1, 1) + '\\times, \\; G_{\\mathrm{loc}} = ' + texNumSafe(gLocCc1, 1),
+      bottleneck_cause: (kvDupCc1 > 1.01)
+        ? ('H_kv=' + cfg.H_kv + ' 小于 TP=' + evalTpForCc1 + ', 强行张量切分导致集群 KV 复制 ' + kvDupCc1.toFixed(1) + 'x (+' + ((kvDupCc1 - 1.0) * 100).toFixed(0) + '%), 且单卡头共享比 G 从 ' + ctx.G.toFixed(0) + ' 坍缩至 ' + gLocCc1.toFixed(1) + ' (MMA 同步下降).')
+        : ('H_kv=' + cfg.H_kv + ' >= TP=' + evalTpForCc1 + ', 张量切分无 KV 复制冗余且保持完整 G_loc=' + gLocCc1.toFixed(1) + '.'),
+      recommendation: (cfg.H_kv === 1)
+        ? '对 H_kv=1 (MLA/MSA2/CSA) 架构禁用重型 TP: 推理改用 DP-Attention + EP/AFD 或 CP Split-KV, 训练改用 PP+EP+Latent/MagiSparse CP.'
+        : ('将 TP 严格限制在 TP <= ' + cfg.H_kv + ' 内, 超出部分交由 CP 切分序列长度 N.'),
+      ref_doc: 'MSA2 Sec 4.3 / DeepSeek-V3 Sec 3.2 / M4 Sec 3.3.3'
+    });
+
+    // CC2: Ulysses / USP Head Divisibility & H_kv=1 Anti-Ulysses Wall
+    var cpRefCc2 = Math.max(cfg.cp_size, cfg.train_cp_size, parSuite.inference_parallel.p_ref);
+    var tpRefCc2 = Math.max(cfg.tp_size, cfg.train_tp_size, 1);
+    var ulyAllocCc2 = allocateUlyssesHeadPlacement(cfg.H_q, cfg.H_kv, tpRefCc2, cpRefCc2);
+    var hqMinCc2 = allocateHeadPlacement(cfg.H_q, cfg.H_kv, tpRefCc2).q_min;
+    var ulyHeadOk = (hqMinCc2 >= cpRefCc2);
+    var ulyKvDupCc2 = ulyAllocCc2.kv_dup_ulysses;
+    var idxHeadCeiling = ctx.idxActive ? Math.floor(cfg.H_I / tpRefCc2) : null;
+    var cc2Status = 'pass';
+    if (!ulyHeadOk) cc2Status = 'fail';
+    else if (ulyKvDupCc2 > 1.01 || (idxHeadCeiling !== null && idxHeadCeiling < cpRefCc2)) cc2Status = 'warn';
+    cards.push({
+      id: 'cc2_ulysses_heads',
+      index: 2,
+      name: '通信约束 2: Ulysses / USP 头整除与 MQA 反 Ulysses 墙',
+      short_name: 'Ulysses 头数墙',
+      kicker: 'COMM 02 | ULYSSES & USP HEADS',
+      scope: 'Training',
+      status: cc2Status,
+      actual_str: 'H_q_loc=' + hqMinCc2 + ' vs CP=' + cpRefCc2 + ' (r_uly=' + ulyKvDupCc2.toFixed(1) + 'x)',
+      limit_str: 'H_q_loc >= CP_u & r_uly = 1.0x',
+      margin_str: !ulyHeadOk
+        ? ('头数不足 (' + hqMinCc2 + ' < ' + cpRefCc2 + ')')
+        : (ulyKvDupCc2 > 1.01 ? ('KV 复制 ' + ulyKvDupCc2.toFixed(0) + 'x (反 Ulysses)') : '零复制且头数充足'),
+      formula_latex: 'H_{q,\\mathrm{loc}} \\ge \\mathrm{CP}_u, \\quad r_{\\mathrm{uly}} = \\frac{\\mathrm{CP}_u \\lceil H_{\\mathrm{kv},\\mathrm{loc}} / \\mathrm{CP}_u \\rceil}{H_{\\mathrm{kv},\\mathrm{loc}}}',
+      formula_live_latex: 'H_{q,\\mathrm{loc}} = ' + texNumSafe(hqMinCc2) + (ulyHeadOk ? ' \\ge ' : ' < ') + texNumSafe(cpRefCc2) + ', \\quad r_{\\mathrm{uly}} = ' + texNumSafe(ulyKvDupCc2, 1) + '\\times' + (idxHeadCeiling !== null ? (', \\; H_{I,\\mathrm{loc}} = ' + texNumSafe(idxHeadCeiling)) : ''),
+      bottleneck_cause: !ulyHeadOk
+        ? ('每张 TP 卡最小查询头数 H_q_loc_min=' + hqMinCc2 + ' 小于 CP=' + cpRefCc2 + ', Ulysses All-to-All 存在空分片不可执行.')
+        : (ulyKvDupCc2 > 1.01
+          ? ('H_kv=' + cfg.H_kv + ' 触发 r_uly=' + ulyKvDupCc2.toFixed(0) + 'x KV 复制: Ulysses 不仅无法缩减 KV 通信, 还额外暴露巨量 Q/O 阻塞 All-to-All (且 USP 跨机 Ring 缩减归零).' + (idxHeadCeiling !== null && idxHeadCeiling < cpRefCc2 ? (' 索引头 H_I_loc=' + idxHeadCeiling + ' < CP=' + cpRefCc2 + ' 同步受限.') : ''))
+          : ('H_q_loc=' + hqMinCc2 + ' >= CP=' + cpRefCc2 + ' 且 H_kv=' + cfg.H_kv + ' 满足零 KV 复制, 节点内 Ulysses / 跨机 USP 2D 混合可高效工作.')),
+      recommendation: (cfg.H_kv === 1)
+        ? 'MQA/MLA/MSA2/CSA (H_kv=1) 严禁使用纯 Ulysses 或 USP, 必须采用 Latent/Shared-KV ZigZag Ring 或 MagiSparse CP.'
+        : 'MHA/GQA 在节点内用 Ulysses (CP_u <= min(8, H_kv)), 跨节点切换 USP 2D (CP_u x CP_r) 将跨机 Ring 带宽压低 CP_u 倍.',
+      ref_doc: 'DeepSpeed-Ulysses Sec 3 / USP arXiv:2405.07719 / MSA2 Sec 4.3'
+    });
+
+    // CC3: Prefill & Training Ring Fwd/Bwd R_hide Overlap Wall
+    var rPreHide = (cpPairSu.pre_ring_r_hide_step !== null) ? cpPairSu.pre_ring_r_hide_step : 999.0;
+    var rTrainBwd = (trainEval.r_hide_bwd !== null) ? trainEval.r_hide_bwd : 0.0;
+    var rTrainFwd = (trainEval.r_hide_fwd !== null) ? trainEval.r_hide_fwd : 0.0;
+    var rTrainMin = (trainEval.r_hide_train !== null) ? trainEval.r_hide_train : 0.0;
+    var cc3Status = 'pass';
+    if (trainEval.cp_scheme === 'ulysses' && trainEval.cp > 1) {
+      cc3Status = 'warn';
+    } else if (rTrainMin < 0.70 || rPreHide < 0.70) {
+      cc3Status = 'fail';
+    } else if (rTrainMin < 1.0 || rPreHide < 1.0 || trainEval.causal_load_imbalance_x > 1.05) {
+      cc3Status = 'warn';
+    }
+    cards.push({
+      id: 'cc3_ring_overlap',
+      index: 3,
+      name: '通信约束 3: Ring / Sparse CP 前反向计算掩盖墙 (R_hide)',
+      short_name: 'CP 掩盖墙',
+      kicker: 'COMM 03 | RING & SPARSE OVERLAP',
+      scope: 'Both',
+      status: cc3Status,
+      actual_str: 'Train R_fwd=' + rTrainFwd.toFixed(2) + 'x / R_bwd=' + rTrainBwd.toFixed(2) + 'x',
+      limit_str: 'R_hide >= 1.00x (100% 掩盖)',
+      margin_str: 'Prefill R_step=' + (rPreHide > 99 ? '>99x' : (rPreHide.toFixed(2) + 'x')) + ' / 失衡 ' + trainEval.causal_load_imbalance_x.toFixed(2) + 'x',
+      formula_latex: 'R_{\\mathrm{hide}} = \\frac{T_{\\mathrm{comp,step}}}{T_{\\mathrm{comm,step}}} \\ge 1, \\quad R_{\\mathrm{hide}}^{\\mathrm{sparse}} \\propto \\frac{T_{\\mathrm{act}}}{f_{\\mathrm{sparse}} \\cdot \\mathrm{CP}}',
+      formula_live_latex: 'R_{\\mathrm{fwd}} = ' + texNumSafe(Math.min(999, rTrainFwd), 2) + '\\times, \\; R_{\\mathrm{bwd}} = ' + texNumSafe(Math.min(999, rTrainBwd), 2) + '\\times, \\; R_{\\mathrm{pre}} = ' + texNumSafe(Math.min(999, rPreHide), 2) + '\\times',
+      bottleneck_cause: (cfg.sparse_enabled)
+        ? ('稀疏注意力计算量随 O(N*T/CP) 缩减而通信随 O(f_sparse*N), 导致 R_hide 与上下文 N 无关而随 CP 增大线性坍缩 (大 CP=64 跨机必撞通信墙); 反向重计算 KV+dKV 使 Ring 字节增至 2x (总 3x).')
+        : ('稠密 Ring 需满足单卡上下文 N/CP >= (N/CP)_min 才可完全掩盖 P2P 通信; 朴素 Ring 因果掩码带来 1.85x 负载失衡, ZigZag Ring 将其消除至 1.0x.'),
+      recommendation: cfg.sparse_enabled
+        ? '启用 MagiSparse CP (因果 varlen 剪枝 0.313x + 跨机 2/3 阶段分层去重 0.228x/0.147x + 跨分支重叠与 KL 反向预取) 修复 CP=64 掩盖坍缩.'
+        : '始终使用 ZigZag Ring 替代朴素 Ring, 并通过 Latent/Shared-KV 压缩降低每 token 通信载荷.',
+      ref_doc: 'MSA2 Sec 4.3 Figs 15-18 / M4 Sec 3.2.3 Fig 10 / Ring Attn'
+    });
+
+    // CC4: Decode TP AR + CP Split-KV Latency-Bound Alpha Wall & N*
+    var decCommUs = (cfg.tp_size * cfg.cp_size > 1) ? parActive.dec_comm_layer_us : tpPairSu.dec_comm_layer_us;
+    var decCommPct = (cfg.tp_size * cfg.cp_size > 1) ? parActive.dec_comm_share_pct : tpPairSu.dec_comm_share_pct;
+    var decSpd = (cfg.tp_size * cfg.cp_size > 1) ? parActive.dec_effective_speedup : tpPairSu.dec_effective_speedup;
+    var nBeVal = cpPairSu.n_breakeven;
+    var cc4Status = 'pass';
+    if (cfg.dp_attn_enabled) {
+      cc4Status = 'pass';
+    } else if (cfg.tp_size * cfg.cp_size > 1 && decSpd < 0.85) {
+      cc4Status = 'fail';
+    } else if (decCommPct > 25.0 || (cfg.tp_size * cfg.cp_size > 1 && decSpd < 1.0)) {
+      cc4Status = 'warn';
+    }
+    cards.push({
+      id: 'cc4_decode_latency',
+      index: 4,
+      name: '通信约束 4: Decode 延迟受限 Alpha 墙与盈亏平衡 N*',
+      short_name: 'Decode 延迟墙',
+      kicker: 'COMM 04 | DECODE ALPHA WALL',
+      scope: 'Inference',
+      status: cc4Status,
+      actual_str: cfg.dp_attn_enabled
+        ? 'DP-Attention: 0.00 us (0%)'
+        : ('通信 ' + decCommUs.toFixed(2) + ' us/L (' + decCommPct.toFixed(1) + '%)'),
+      limit_str: 'Decode >= 1.0x (N >= N*)',
+      margin_str: cfg.dp_attn_enabled
+        ? '0 Attn 同步 (AFD/EP)'
+        : ('CP N*=' + (nBeVal !== null && isFinite(nBeVal) ? formatContextLabel(nBeVal) : 'Inf') + ' / 加速 ' + decSpd.toFixed(2) + 'x'),
+      formula_latex: 'T_{\\mathrm{dec,comm}} = \\alpha_{\\mathrm{AR}}(P) + \\frac{2(P-1)}{P}\\frac{B N_q S_{\\mathrm{msg}}}{B_{\\mathrm{eff}}}, \\quad N \\ge N^*',
+      formula_live_latex: cfg.dp_attn_enabled
+        ? 'T_{\\mathrm{attn,comm}}^{\\mathrm{DP}} = 0.00\\,\\mu\\mathrm{s}, \\quad \\mathrm{dup}_{\\mathrm{KV}} = 1.0\\times'
+        : ('T_{\\mathrm{comm}} = ' + texNumSafe(decCommUs, 2) + '\\,\\mu\\mathrm{s/L}\\;(' + texNumSafe(decCommPct, 1) + '\\%), \\; S_{\\mathrm{dec}} = ' + texNumSafe(decSpd, 2) + '\\times'),
+      bottleneck_cause: cfg.dp_attn_enabled
+        ? '已启用 DP-Attention: 注意力层保持 TP=1 零跨卡 AllReduce (0 us, 1.0x KV), 同步转移至 MoE EP/AFD All-to-All 并在微批次间隐藏.'
+        : ('小批量 Decode 每步仅传数 KiB (TP AR ~24 KiB / CP LSE ~57-225 KiB), >95% 时间消耗在固定集合启动延迟 alpha_AR (' + (cfg.tp_size * cfg.cp_size > 1 ? parActive.alpha_ar_us : tpPairSu.alpha_ar_us).toFixed(1) + ' us); 当 N < N* 或无 Scale-Up 时直接跌入负加速墙.'),
+      recommendation: '优先采用 DP-Attention + Wide-EP/AFD (0 Attention 通信); 仅当 N >= N* 或单卡显存不足时启用 CP Split-KV / Helix, 小批量单请求 TP 可使用 Fast MegaEngine 核内 peer-arena 折叠 RS+AG.',
+      ref_doc: 'M4 Sec 3.3.3 & 3.3.5 / DeepSeek-V3 Serving / Helix'
+    });
+
+    // CC5: Scale-Up Domain Boundary & RDMA Bandwidth Cliff
+    var maxWorld = Math.max(cfg.tp_size * cfg.cp_size, cfg.train_tp_size * cfg.train_cp_size, trainPar.eval_tp * trainPar.eval_cp);
+    var activeWorld = Math.max(cfg.tp_size * cfg.cp_size, cfg.train_tp_size * cfg.train_cp_size);
+    var domainSz = hw.scale_up_domain_size;
+    var activeSpills = (activeWorld > domainSz);
+    var suBwEff = resolveInterconnectProfile(hw, true, 8).bw_eff_gbs;
+    var soBwEff = trainPar.scale_out_profile.bw_eff_gbs;
+    var bwCliffX = suBwEff / Math.max(1e-6, soBwEff);
+    var cc5Status = 'pass';
+    if (!hw.has_nvlink && activeWorld > 1) {
+      cc5Status = 'fail';
+    } else if (activeSpills) {
+      cc5Status = (trainPar.active.feasible_status === 'fail') ? 'fail' : 'warn';
+    } else if (bwCliffX >= 8.0 && maxWorld > domainSz) {
+      cc5Status = 'warn';
+    }
+    cards.push({
+      id: 'cc5_scale_out_spill',
+      index: 5,
+      name: '通信约束 5: Scale-Up 域边界与 Scale-Out RDMA 断崖墙',
+      short_name: 'Scale-Out 断崖墙',
+      kicker: 'COMM 05 | SCALE-UP VS SCALE-OUT',
+      scope: 'Both',
+      status: cc5Status,
+      actual_str: '域=' + domainSz + ' 卡 / RDMA ' + soBwEff.toFixed(0) + ' GB/s (' + bwCliffX.toFixed(1) + 'x 落差)',
+      limit_str: 'world <= D_su (' + domainSz + ' 卡域内)',
+      margin_str: activeSpills ? ('已跨机溢出 (world=' + activeWorld + ')') : ('域内安全 (world=' + activeWorld + ')'),
+      formula_latex: 'P_{\\mathrm{world}} \\le D_{\\mathrm{su}}, \\quad \\gamma_{\\mathrm{cliff}} = \\frac{B_{\\mathrm{eff}}^{\\mathrm{SU}}}{B_{\\mathrm{eff}}^{\\mathrm{RDMA}}}, \\quad f_{\\mathrm{3stage}} = 0.147',
+      formula_live_latex: 'D_{\\mathrm{su}} = ' + texNumSafe(domainSz) + ', \\; B_{\\mathrm{SU}} = ' + texNumSafe(suBwEff, 0) + '\\,\\mathrm{GB/s}, \\; B_{\\mathrm{RDMA}} = ' + texNumSafe(soBwEff, 0) + '\\,\\mathrm{GB/s}\\;(' + texNumSafe(bwCliffX, 1) + '\\times)',
+      bottleneck_cause: activeSpills
+        ? ('当前并行规模 world=' + activeWorld + ' 超过 ' + hw.short_name + ' 单域 ' + domainSz + ' 卡上限, 跨机集合带宽骤降 ' + bwCliffX.toFixed(1) + 'x 至 ' + trainPar.scale_out_profile.proto + ' (' + soBwEff.toFixed(1) + ' GB/s 有效).')
+        : (hw.has_nvlink
+          ? (hw.short_name + ' 拥有 ' + domainSz + ' 卡 Scale-Up 域 (' + suBwEff.toFixed(0) + ' GB/s 有效), 一旦并行度跨越 ' + domainSz + ' 卡将面临 ' + bwCliffX.toFixed(1) + 'x RDMA 断崖.')
+          : (hw.short_name + ' 无 Scale-Up 互联 (D_su=1), 任意多卡并行均受限于 PCIe/RDMA 带宽与跨 NUMA 延迟.')),
+      recommendation: '将 TP 严格留在 Scale-Up 域内; 跨机 CP 采用 MagiSparse 2/3 阶段分层通信 (跨机均值 -77.2%, 峰值 NIC -85.3%) 或在 GQA/MHA 上使用 USP 2D (节点内 Ulysses + 跨机 Ring), 或迁移至 NVL72 大 Scale-Up 域.',
+      ref_doc: 'MSA2 Sec 4.3.3 Fig 18 / M4 Sec 3.2 / NVL72 SuperNode'
+    });
+
+    // CC6: PD Disaggregation KV-Transfer TTFT, Layer-Pipeline & Prefix-Cache BW Law
+    var cc6Status = pdDisagg.feasible_status;
+    var h80Bw = pdDisagg.prefix_cache_bw_gbs.h80;
+    var rdmaCap = pdDisagg.prefix_cache_bw_gbs.rdma_bw_gbs;
+    if (cc6Status === 'pass' && h80Bw > rdmaCap * 1.5 && !ctx.ssdOffloadActive) {
+      cc6Status = 'warn';
+    }
+    cards.push({
+      id: 'cc6_pd_kv_transfer',
+      index: 6,
+      name: '通信约束 6: PD 分离 KV 迁移与 Prefix-Cache 带宽定律',
+      short_name: 'PD 迁移 / 缓存墙',
+      kicker: 'COMM 06 | PD DISAGG & PREFIX BW',
+      scope: 'PD-Disagg',
+      status: cc6Status,
+      actual_str: pdDisagg.kv_transfer_gib_per_req.toFixed(2) + ' GiB/req (' + pdDisagg.t_xfer_rdma_ms.toFixed(1) + ' ms RDMA)',
+      limit_str: 'T_exp <= 5% TTFT & b_p(h) <= B_io',
+      margin_str: ctx.ssdOffloadActive
+        ? ('MFlashKV 尾块 ' + pdDisagg.mflashkv_tail_warmup_mib.toFixed(0) + ' MiB (' + pdDisagg.mflashkv_tail_warmup_t_rdma_ms.toFixed(1) + ' ms)')
+        : ('流水暴露 ' + pdDisagg.t_exposed_pipeline_rdma_ms.toFixed(1) + ' ms / P:D ' + pdDisagg.recommended_p_to_d_ratio),
+      formula_latex: 'T_{\\mathrm{exp}}^{\\mathrm{PD}} = \\max\\!\\left(0,\\; T_{\\mathrm{xfer}} - \\frac{L-1}{L}T_{\\mathrm{pre}}\\right), \\quad b_p(h) = \\frac{h}{1-h}\\mu_p s_{\\mathrm{tok}} \\le B_{\\mathrm{io}}',
+      formula_live_latex: 'V_{\\mathrm{KV}} = ' + texNumSafe(pdDisagg.kv_transfer_gib_per_req, 2) + '\\,\\mathrm{GiB}, \\; T_{\\mathrm{RDMA}} = ' + texNumSafe(pdDisagg.t_xfer_rdma_ms, 1) + '\\,\\mathrm{ms}, \\; b_p(0.8) = ' + texNumSafe(h80Bw, 1) + '\\,\\mathrm{GB/s}',
+      bottleneck_cause: '单请求 ' + formatContextLabel(cfg.N) + ' 全量逻辑 KV 为 ' + pdDisagg.kv_transfer_gib_per_req.toFixed(2) + ' GiB (' + Math.round(pdDisagg.kv_bytes_per_tok_model) + ' B/tok), 经 ' + pdDisagg.scale_out_proto + ' 迁移需 ' + pdDisagg.t_xfer_rdma_ms.toFixed(1) + ' ms (占 TTFT ' + pdDisagg.xfer_to_ttft_rdma_pct.toFixed(1) + '%, 逐层流水后暴露 ' + pdDisagg.t_exposed_pipeline_rdma_ms.toFixed(1) + ' ms); 在 h=80% 前缀缓存命中下 Prefill 读带宽需求达 ' + h80Bw.toFixed(1) + ' GB/s (RDMA 上限 ' + rdmaCap.toFixed(1) + ' GB/s, 可支撑最高命中率 h_max=' + (pdDisagg.prefix_cache_bw_gbs.h_max_rdma * 100).toFixed(1) + '%).',
+      recommendation: ctx.ssdOffloadActive
+        ? '已启用 MFlashKV 共享 SSD + 尾块预热 (<=512 MiB/req), 彻底消除长上下文全量 KV 迁移开销.'
+        : '压缩单 token KV 字节 s_tok (MLA 576B / MSA2 274B / CSA2 890B 全模型), 开启逐层流式异步迁移或 MFlashKV 尾块热启动 (<=512 MiB), 并优先在 NVL72 Scale-Up 域内做 PD 分离.',
+      ref_doc: 'MSA2 App A Eq 28 / MFlashKV Sec 6.3 / DistServe'
+    });
+
+    return cards;
   }
 
   /**
@@ -6135,10 +7479,25 @@
       hotPoolGib: hotPoolGib,
       L_resident: L_resident,
       L_offloaded: L_offloaded,
-      budgetGib: budgetGib
+      budgetGib: budgetGib,
+      bwdRes: bwdRes,
+      d_k_bwd: d_k_bwd,
+      d_v_bwd: d_v_bwd,
+      L_bwd_total: L_bwd_total,
+      preTMainEffMs: preTMainEffMs,
+      preTIdxEffMs: preTIdxEffMs,
+      bwdTTotalMs: bwdTTotalMs,
+      oBufActiveGib: oBufActiveGib,
+      pSavedModelTotalGib: pSavedModelTotalGib,
+      blockBytes: blockBytes,
+      decMmaUtil: decMmaUtil,
+      kvGibBin: kvGibBin
     };
     var parSuite = buildParallelSuite(parCtx);
     var parActive = parSuite.inference_parallel.active;
+    var trainParSuite = buildTrainingParallelSuite(parCtx);
+    var pdDisaggRes = evaluatePdDisagg(parCtx, parActive);
+    var commConstraints = buildCommConstraints(parCtx, parSuite, trainParSuite, pdDisaggRes);
 
     // Bind active lookahead timeline & unified per-GPU PCIe bytes (parallel when TP*CP > 1, single-GPU when 1x1)
     var isMultiGpu = (cfg.tp_size * cfg.cp_size > 1);
@@ -7287,6 +8646,25 @@
         c7Issues.push('多卡并行通信未完全掩盖 (Decode 有效 ' + parActive.dec_effective_speedup.toFixed(2) + 'x / 串行 ' + parActive.dec_net_speedup.toFixed(2) + 'x, Prefill ' + parActive.pre_net_speedup.toFixed(2) + 'x)');
       }
     }
+    // Opt-in C7 hooks ONLY when pd_disagg_enabled or non-default training parallelism is explicitly active
+    if (cfg.pd_disagg_enabled) {
+      if (pdDisaggRes.feasible_status === 'fail') {
+        c7Status = 'fail';
+        c7Issues.push('PD 分离 KV 迁移超限: ' + pdDisaggRes.kv_transfer_gib_per_req.toFixed(1) + ' GiB 经 ' + pdDisaggRes.scale_out_proto + ' 暴露 ' + pdDisaggRes.t_exposed_pipeline_rdma_ms.toFixed(0) + ' ms');
+      } else if (pdDisaggRes.feasible_status === 'warn' && c7Status === 'pass') {
+        c7Status = 'warn';
+        c7Issues.push('PD 分离 KV 迁移占 TTFT ' + pdDisaggRes.xfer_to_ttft_rdma_pct.toFixed(1) + '% (流水暴露 ' + pdDisaggRes.t_exposed_pipeline_rdma_ms.toFixed(1) + ' ms)');
+      }
+    }
+    if (cfg.workload_mode !== 'inference' && (cfg.train_tp_size * cfg.train_cp_size > 1)) {
+      if (trainParSuite.active.feasible_status === 'fail') {
+        c7Status = 'fail';
+        c7Issues.push('训练并行 TP' + cfg.train_tp_size + 'xCP' + cfg.train_cp_size + ' (' + cfg.train_cp_scheme + ') 不可行: ' + trainParSuite.active.feasible_label);
+      } else if (trainParSuite.active.feasible_status === 'warn' && c7Status === 'pass') {
+        c7Status = 'warn';
+        c7Issues.push('训练并行 TP' + cfg.train_tp_size + 'xCP' + cfg.train_cp_size + ' 通信受限 (暴露 ' + trainParSuite.active.comm_overhead_pct.toFixed(1) + '%)');
+      }
+    }
     var c7Rec = (c7Issues.length > 0)
       ? c7Issues.join('; ') + '.'
       : (ssdOffloadActive
@@ -7726,6 +9104,9 @@
       hw_envelope: hwEnvelope,
       inference_parallel: parSuite.inference_parallel,
       scale_up_compare: parSuite.scale_up_compare,
+      training_parallel: trainParSuite,
+      pd_disagg: pdDisaggRes,
+      comm_constraints: commConstraints,
       constraints_check: constraints
     };
   }
@@ -8010,6 +9391,17 @@
       var sub = computeAll(Object.assign({}, c, { N: n }), hw);
       var tpPair = sub.scale_up_compare.tp_pair;
       var cpPair = sub.scale_up_compare.cp_pair;
+      var findTrRow = function (id) {
+        var rows = (sub.training_parallel && sub.training_parallel.strategy_matrix) ? sub.training_parallel.strategy_matrix : [];
+        for (var ti = 0; ti < rows.length; ti++) {
+          if (rows[ti].id === id) return rows[ti];
+        }
+        return null;
+      };
+      var trTpRow = findTrRow('tp_sp');
+      var trZzRow = findTrRow('cp_zigzag');
+      var trUspRow = findTrRow('cp_usp');
+      var trSpRow = findTrRow('cp_sparse_dispatch');
       points.push({
         N: n,
         label: formatContextLabel(n),
@@ -8028,7 +9420,16 @@
         cp_su_r_hide: cpPair.with_scale_up.pre_ring_r_hide,
         cp_pcie_r_hide: cpPair.without_scale_up.pre_ring_r_hide,
         cp_su_r_hide_step: cpPair.with_scale_up.pre_ring_r_hide_step,
-        cp_pcie_r_hide_step: cpPair.without_scale_up.pre_ring_r_hide_step
+        cp_pcie_r_hide_step: cpPair.without_scale_up.pre_ring_r_hide_step,
+        train_tp_su_x: trTpRow ? trTpRow.scale_up.train_net_speedup : 1.0,
+        train_zigzag_su_x: trZzRow ? trZzRow.scale_up.train_net_speedup : 1.0,
+        train_usp_su_x: trUspRow ? trUspRow.scale_up.train_net_speedup : 1.0,
+        train_sparse_su_x: trSpRow ? trSpRow.scale_up.train_net_speedup : 1.0,
+        train_zigzag_rdma_x: trZzRow ? trZzRow.scale_out_rdma.train_net_speedup : 1.0,
+        train_r_hide_bwd_su: (trZzRow && trZzRow.scale_up.r_hide_bwd !== null) ? trZzRow.scale_up.r_hide_bwd : 0.0,
+        pd_xfer_rdma_ms: sub.pd_disagg.t_xfer_rdma_ms,
+        pd_xfer_su_ms: sub.pd_disagg.t_xfer_scaleup_ms,
+        pd_xfer_pct_ttft: sub.pd_disagg.xfer_to_ttft_rdma_pct
       });
     }
 
@@ -8087,6 +9488,8 @@
   var Engine = {
     computeAll: computeAll,
     normalizeConfig: normalizeConfig,
+    normalizeHw: normalizeHw,
+    resolveScaleOutProfile: resolveScaleOutProfile,
     validateLayerTopology: validateLayerTopology,
     allocateHeadPlacement: allocateHeadPlacement,
     compressedBlockSparsePairings: compressedBlockSparsePairings,

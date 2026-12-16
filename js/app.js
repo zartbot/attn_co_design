@@ -113,6 +113,15 @@
     ssd_offload: false,
     lru_hit_rate: 0.938,
     moe_window_us: 812,
+    workload_mode: 'inference',
+    train_tp_size: 1,
+    train_cp_size: 1,
+    train_cp_scheme: 'zigzag_ring',
+    train_usp_ulysses: 1,
+    train_sp_enabled: true,
+    dp_attn_enabled: false,
+    pd_disagg_enabled: false,
+    scale_out_bw_gbs: 0,
     layer_topology: null
   };
 
@@ -154,6 +163,10 @@
     selectedHwId: 'h800_sxm',
     hwIsCustomOverride: false,
     hwBase: null,
+    customHwMeta: {
+      scale_out_lat_us: null,
+      scale_out_proto: null
+    },
     hw: null,
     baseCfg: null,
     lruUiEdited: false,
@@ -181,6 +194,7 @@
     modalConstraintId: null,
     envelopeChartMode: 'dual',
     envelopeShowAll: false,
+    parallelLens: 'inference',
     parallelChartMode: 'decode',
     parallelMatrixFilter: 'all',
     snapshotA: null,
@@ -1162,8 +1176,22 @@
 
   function normalizeCpScheme(v) {
     var s = String(v || 'ring_splitkv').toLowerCase();
-    if (s === 'magisparse' || s === 'ulysses' || s === 'ring_splitkv') return s;
+    if (s === 'magisparse' || s === 'ulysses' || s === 'usp' || s === 'ring_splitkv') return s;
     return 'ring_splitkv';
+  }
+
+  function normalizeWorkloadMode(v) {
+    var s = String(v || 'inference').toLowerCase();
+    if (s === 'training' || s === 'both' || s === 'inference') return s;
+    return 'inference';
+  }
+
+  function normalizeTrainCpScheme(v) {
+    var s = String(v || 'zigzag_ring').toLowerCase();
+    if (s === 'zigzag_ring' || s === 'ring' || s === 'ulysses' || s === 'usp' || s === 'sparse_dispatch' || s === 'topk_union') {
+      return s;
+    }
+    return 'zigzag_ring';
   }
 
   function normalizeScaleUpMode(v) {
@@ -1177,7 +1205,18 @@
     var s = normalizeCpScheme(scheme);
     if (s === 'magisparse') return 'MagiSparse';
     if (s === 'ulysses') return 'Ulysses A2A';
+    if (s === 'usp') return 'USP (2D 混合)';
     return 'Ring / Split-KV';
+  }
+
+  function trainCpSchemeLabel(scheme) {
+    var s = normalizeTrainCpScheme(scheme);
+    if (s === 'ring') return 'Ring (朴素环)';
+    if (s === 'ulysses') return 'Ulysses A2A';
+    if (s === 'usp') return 'USP (Ulysses x Ring)';
+    if (s === 'sparse_dispatch') return 'MagiSparse (因果剪枝+分层)';
+    if (s === 'topk_union') return 'TopK-Union (块并集)';
+    return 'ZigZag Ring (均衡因果环)';
   }
 
   function scaleUpModeLabel(mode) {
@@ -1734,6 +1773,16 @@
       setInputValue('inp-lru-hit', Number(lruPct.toFixed(1)));
       setInputValue('inp-moe-win', cfg.moe_window_us);
 
+      setInputValue('inp-workload-mode', normalizeWorkloadMode(cfg.workload_mode));
+      setInputValue('inp-train-tp', cfg.train_tp_size !== undefined ? cfg.train_tp_size : 1);
+      setInputValue('inp-train-cp', cfg.train_cp_size !== undefined ? cfg.train_cp_size : 1);
+      setInputValue('inp-train-cp-scheme', normalizeTrainCpScheme(cfg.train_cp_scheme));
+      setInputValue('inp-train-usp-u', cfg.train_usp_ulysses !== undefined ? cfg.train_usp_ulysses : 1);
+      setInputValue('inp-train-sp', cfg.train_sp_enabled !== undefined ? Boolean(cfg.train_sp_enabled) : true);
+      setInputValue('inp-dp-attn', Boolean(cfg.dp_attn_enabled));
+      setInputValue('inp-pd-disagg', Boolean(cfg.pd_disagg_enabled));
+      setInputValue('inp-scaleout-bw', (typeof cfg.scale_out_bw_gbs === 'number' && isFinite(cfg.scale_out_bw_gbs)) ? Math.max(0, cfg.scale_out_bw_gbs) : 0);
+
       var nsApp = getNS();
       var fullBase = (nsApp.Engine && typeof nsApp.Engine.normalizeConfig === 'function')
         ? Object.assign({}, NEUTRAL_DEFAULT_CONFIG, nsApp.Engine.normalizeConfig(cfg))
@@ -1863,7 +1912,16 @@
       scale_up_mode: normalizeScaleUpMode(strVal('inp-scaleup-mode', 'auto')),
       ssd_offload: boolVal('inp-ssd-offload', false),
       lru_hit_rate: lruRate,
-      moe_window_us: numVal('inp-moe-win', 812)
+      moe_window_us: numVal('inp-moe-win', 812),
+      workload_mode: normalizeWorkloadMode(strVal('inp-workload-mode', base.workload_mode || 'inference')),
+      train_tp_size: numVal('inp-train-tp', base.train_tp_size !== undefined ? base.train_tp_size : 1),
+      train_cp_size: numVal('inp-train-cp', base.train_cp_size !== undefined ? base.train_cp_size : 1),
+      train_cp_scheme: normalizeTrainCpScheme(strVal('inp-train-cp-scheme', base.train_cp_scheme || 'zigzag_ring')),
+      train_usp_ulysses: numVal('inp-train-usp-u', base.train_usp_ulysses !== undefined ? base.train_usp_ulysses : 1),
+      train_sp_enabled: boolVal('inp-train-sp', base.train_sp_enabled !== undefined ? base.train_sp_enabled : true),
+      dp_attn_enabled: boolVal('inp-dp-attn', Boolean(base.dp_attn_enabled)),
+      pd_disagg_enabled: boolVal('inp-pd-disagg', Boolean(base.pd_disagg_enabled)),
+      scale_out_bw_gbs: Math.max(0, numVal('inp-scaleout-bw', (typeof base.scale_out_bw_gbs === 'number' && isFinite(base.scale_out_bw_gbs)) ? base.scale_out_bw_gbs : 0))
     });
     if (state.extraCfg.layer_topology && typeof state.extraCfg.layer_topology === 'object') {
       cfgOut.layer_topology = clonePlain(state.extraCfg.layer_topology);
@@ -1878,6 +1936,14 @@
     state.syncing = true;
     try {
       state.hwBase = clonePlain(hw);
+      state.customHwMeta = {
+        scale_out_lat_us: (typeof hw.scale_out_lat_us === 'number' && isFinite(hw.scale_out_lat_us) && hw.scale_out_lat_us > 0)
+          ? hw.scale_out_lat_us
+          : null,
+        scale_out_proto: (typeof hw.scale_out_proto === 'string' && hw.scale_out_proto.trim())
+          ? hw.scale_out_proto.trim()
+          : null
+      };
       setInputValue('hw-vram', hw.vram_gb);
       setInputValue('hw-bw', hw.bw_gbs);
       setInputValue('hw-bf16', hw.bf16_tflops);
@@ -1891,6 +1957,8 @@
       setInputValue('hw-sfu-fp4', hw.r_hw_fp4);
       setInputValue('hw-pcie', hw.pcie_gbs);
       setInputValue('hw-nvlink', hw.nvlink_gbs !== undefined ? hw.nvlink_gbs : 0);
+      setInputValue('hw-su-domain', hw.scale_up_domain_size !== undefined ? hw.scale_up_domain_size : (hw.has_nvlink ? 8 : 1));
+      setInputValue('hw-scaleout-gbs', hw.scale_out_gbs !== undefined ? hw.scale_out_gbs : ((hw.nvlink_gbs || 0) >= 1800 ? 100 : (hw.has_nvlink ? 50 : 12.5)));
       setInputValue('hw-native-fp8', hw.native_fp8);
       setInputValue('hw-native-fp4', hw.native_fp4);
       setInputValue('hw-has-nvlink', Boolean(hw.has_nvlink));
@@ -1941,6 +2009,40 @@
     var pcieLatUs = (pcieGbs !== base.pcie_gbs || !(base.pcie_lat_us > 0))
       ? (pcieGbs >= 80 ? 10.0 : (pcieGbs >= 40 ? 14.0 : 18.0))
       : base.pcie_lat_us;
+
+    var defaultSuDomain = hasNvlink
+      ? ((nvlinkGbs >= 1800 && /nvl72/i.test(String(base.id || ''))) ? 72 : 8)
+      : 1;
+    var baseSuDomain = (typeof base.scale_up_domain_size === 'number' && isFinite(base.scale_up_domain_size) && base.scale_up_domain_size >= 1)
+      ? Math.round(base.scale_up_domain_size)
+      : defaultSuDomain;
+    var scaleUpDomainSize = Math.max(1, Math.round(numVal('hw-su-domain', baseSuDomain)));
+
+    var defaultScaleOutGbs = (nvlinkGbs >= 1800) ? 100.0 : (hasNvlink ? 50.0 : 12.5);
+    var baseScaleOutGbs = (typeof base.scale_out_gbs === 'number' && isFinite(base.scale_out_gbs) && base.scale_out_gbs > 0)
+      ? base.scale_out_gbs
+      : defaultScaleOutGbs;
+    var scaleOutGbs = Math.max(0.1, numVal('hw-scaleout-gbs', baseScaleOutGbs));
+
+    var metaScaleOutLat = (state.customHwMeta && typeof state.customHwMeta.scale_out_lat_us === 'number' && isFinite(state.customHwMeta.scale_out_lat_us) && state.customHwMeta.scale_out_lat_us > 0)
+      ? state.customHwMeta.scale_out_lat_us
+      : null;
+    var baseScaleOutLat = (typeof base.scale_out_lat_us === 'number' && isFinite(base.scale_out_lat_us) && base.scale_out_lat_us > 0)
+      ? base.scale_out_lat_us
+      : metaScaleOutLat;
+    var scaleOutLatUs = (Math.abs(scaleOutGbs - baseScaleOutGbs) > 1e-6 || !(baseScaleOutLat > 0))
+      ? (scaleOutGbs >= 100 ? 3.5 : (scaleOutGbs >= 50 ? 5.0 : 8.0))
+      : baseScaleOutLat;
+
+    var metaScaleOutProto = (state.customHwMeta && typeof state.customHwMeta.scale_out_proto === 'string' && state.customHwMeta.scale_out_proto.trim())
+      ? state.customHwMeta.scale_out_proto.trim()
+      : '';
+    var baseScaleOutProto = (typeof base.scale_out_proto === 'string' && base.scale_out_proto.trim())
+      ? base.scale_out_proto.trim()
+      : metaScaleOutProto;
+    var scaleOutProto = (Math.abs(scaleOutGbs - baseScaleOutGbs) > 1e-6 || !baseScaleOutProto)
+      ? (scaleOutGbs >= 100 ? 'IB XDR 800G' : (scaleOutGbs >= 50 ? 'IB NDR 400G' : 'RoCEv2 100G'))
+      : baseScaleOutProto;
 
     var interconnect = base.interconnect || '';
     if (!interconnect || hasNvlink !== Boolean(base.has_nvlink) || nvlinkGbs !== base.nvlink_gbs || pcieGbs !== base.pcie_gbs) {
@@ -1998,6 +2100,10 @@
       has_nvlink: hasNvlink,
       scale_up_proto: scaleUpProto,
       scale_up_lat_us: scaleUpLatUs,
+      scale_up_domain_size: scaleUpDomainSize,
+      scale_out_gbs: scaleOutGbs,
+      scale_out_lat_us: scaleOutLatUs,
+      scale_out_proto: scaleOutProto,
       interconnect: interconnect
     });
 
@@ -3898,6 +4004,8 @@
       kpiRow.innerHTML = kpiHtml.join('');
     }
 
+    renderBwdParallelBridge(r);
+
     var tbody = document.querySelector('#bwd-detail-table tbody');
     if (!tbody) return;
 
@@ -4094,6 +4202,44 @@
     );
 
     tbody.innerHTML = rowsHtml.join('');
+  }
+
+  function renderBwdParallelBridge(r) {
+    var box = $('bwd-parallel-bridge');
+    if (!box) return;
+    var tpSuite = r && r.training_parallel ? r.training_parallel : null;
+    if (!tpSuite || !tpSuite.eval_point) {
+      box.innerHTML = '';
+      return;
+    }
+    var pt = tpSuite.eval_point;
+    var isRef = (tpSuite.world_size <= 1);
+    var stratTag = 'TP=' + pt.tp + ' x CP=' + pt.cp + ' (' + trainCpSchemeLabel(pt.cp_scheme) + (pt.sp_enabled ? ', SP' : '') + ')';
+    var rHideBwdStr = (typeof pt.r_hide_bwd === 'number' && isFinite(pt.r_hide_bwd))
+      ? (pt.r_hide_bwd >= 99 ? '>99x' : (fmtNum(pt.r_hide_bwd, 2) + 'x'))
+      : '--';
+    var sc = statusClass(pt.feasible_status);
+    var domainTag = pt.crosses_scale_up_domain
+      ? ('<span class="badge status-warn">跨 Scale-Up 域 (' + pt.world_size + ' &gt; ' + tpSuite.scale_up_domain_size + ' 卡)</span>')
+      : ('<span class="badge status-info">' + escapeHtml(pt.link_label || 'Scale-Up') + '</span>');
+
+    box.innerHTML =
+      '<div class="bwd-bridge-main">' +
+        '<span class="bwd-bridge-kicker">Fwd+Bwd 训练并行桥接</span>' +
+        '<span class="badge ' + sc + '">' + escapeHtml(pt.feasible_label || statusLabelCn(pt.feasible_status)) + '</span>' +
+        domainTag +
+        (isRef ? '<span class="badge status-neutral">参考 P=' + tpSuite.p_ref + '</span>' : '') +
+        '<span class="bwd-bridge-text"><strong>' + mathHtml(stratTag) + '</strong></span>' +
+        '<div class="bwd-bridge-metrics">' +
+          '<span class="micro-tag">暴露通信 ' + fmtNum(pt.comm_overhead_pct, 1) + '% (' + fmtLatencyMs(pt.t_comm_exposed_ms) + ')</span>' +
+          '<span class="micro-tag">' + mathHtml('R_hide,bwd=' + rHideBwdStr) + '</span>' +
+          '<span class="micro-tag tag-accent">效率 ' + fmtNum(pt.scaling_efficiency_pct, 1) + '% (' + fmtNum(pt.train_net_speedup, 2) + 'x)</span>' +
+          '<span class="micro-tag">激活 ' + fmtNum(pt.act_mem_per_gpu_gib, 2) + ' GiB/卡</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="bwd-bridge-actions">' +
+        '<button type="button" class="btn btn-secondary btn-xs" data-jump-par-lens="training">进入 Tab 5 训练并行工作台 -&gt;</button>' +
+      '</div>';
   }
 
   // =========================================================================
@@ -4599,6 +4745,97 @@
     renderParallelCompareCard(cardSu, activePair.with_scale_up, true, effSu, r, suc);
     renderParallelCompareCard(cardPc, activePair.without_scale_up, false, !effSu, r, suc);
     renderParallelStrategyTable(r, ip, effSu);
+    syncParallelLensDom();
+    renderCommWallSummary(r);
+    renderTabTrainParallel(r);
+    renderTabPdComm(r);
+  }
+
+  function syncParallelLensDom() {
+    var lens = state.parallelLens || 'inference';
+    var btns = document.querySelectorAll('[data-par-lens]');
+    for (var i = 0; i < btns.length; i++) {
+      var l = btns[i].getAttribute('data-par-lens') || 'inference';
+      var isAct = (l === lens);
+      btns[i].classList.toggle('active', isAct);
+      btns[i].setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    }
+    var paneInf = $('par-lens-inference');
+    var paneTr = $('par-lens-training');
+    var panePd = $('par-lens-pd-comm');
+    if (paneInf) paneInf.classList.toggle('hidden', lens !== 'inference');
+    if (paneTr) paneTr.classList.toggle('hidden', lens !== 'training');
+    if (panePd) panePd.classList.toggle('hidden', lens !== 'pd_comm');
+  }
+
+  function switchParallelLens(lens) {
+    var norm = String(lens || 'inference').toLowerCase();
+    if (norm !== 'inference' && norm !== 'training' && norm !== 'pd_comm') {
+      norm = 'inference';
+    }
+    state.parallelLens = norm;
+    if (norm === 'training') {
+      state.parallelChartMode = 'train_bwd';
+    } else if (norm === 'pd_comm') {
+      state.parallelChartMode = 'pd_disagg';
+    } else if (state.parallelChartMode !== 'decode' && state.parallelChartMode !== 'prefill') {
+      state.parallelChartMode = 'decode';
+    }
+    syncParallelLensDom();
+    if (state.lastResult) {
+      syncParallelControlBar(state.lastResult);
+      renderCommWallSummary(state.lastResult);
+    }
+    renderCharts();
+  }
+
+  function renderCommWallSummary(r) {
+    var el = $('par-comm-wall-summary');
+    if (!el || !r) return;
+    var list = Array.isArray(r.comm_constraints) ? r.comm_constraints : [];
+    var nPass = 0;
+    var nWarn = 0;
+    var nFail = 0;
+    for (var i = 0; i < list.length; i++) {
+      var st = String((list[i] && list[i].status) || '').toLowerCase();
+      if (st === 'pass') nPass++;
+      else if (st === 'warn') nWarn++;
+      else if (st === 'fail') nFail++;
+    }
+    var overallCls = nFail > 0 ? 'status-fail' : (nWarn > 0 ? 'status-warn' : 'status-pass');
+    var fabricLabel = 'Scale-Up';
+    var fabricCls = 'status-info';
+    var lens = state.parallelLens || 'inference';
+    if (lens === 'training' && r.training_parallel && r.training_parallel.eval_point) {
+      var tPt = r.training_parallel.eval_point;
+      var fMode = String(tPt.fabric_mode || '').toLowerCase();
+      var lLbl = String(tPt.link_label || '');
+      if (fMode === 'pcie_only' || (!r.hw.has_nvlink && !tPt.crosses_scale_up_domain && /pcie/i.test(lLbl))) {
+        fabricLabel = 'PCIe-Only';
+        fabricCls = 'status-warn';
+      } else if (tPt.crosses_scale_up_domain || fMode === 'scale_out_rdma' || /rdma|ib |roce/i.test(lLbl)) {
+        fabricLabel = 'Scale-Out RDMA';
+        fabricCls = 'status-warn';
+      } else {
+        fabricLabel = 'Scale-Up';
+        fabricCls = 'status-pass';
+      }
+    } else if (lens === 'pd_comm') {
+      fabricLabel = 'Scale-Out RDMA';
+      fabricCls = (r.pd_disagg && r.pd_disagg.feasible_status === 'fail') ? 'status-fail' : 'status-info';
+    } else {
+      var effSu = (r.inference_parallel && typeof r.inference_parallel.effective_has_scale_up === 'boolean')
+        ? r.inference_parallel.effective_has_scale_up
+        : Boolean(r.hw && r.hw.has_nvlink);
+      fabricLabel = effSu ? 'Scale-Up' : 'PCIe-Only';
+      fabricCls = effSu ? 'status-pass' : 'status-warn';
+    }
+
+    el.innerHTML =
+      '<span class="badge ' + overallCls + '" title="点击查看 6 大通信约束墙详情">6 大通信墙: ' +
+        nPass + ' PASS / ' + nWarn + ' WARN / ' + nFail + ' FAIL' +
+      '</span>' +
+      '<span class="badge ' + fabricCls + '">' + escapeHtml(fabricLabel) + '</span>';
   }
 
   function syncParallelControlBar(r) {
@@ -4625,11 +4862,20 @@
       cpBtns[j].setAttribute('aria-pressed', a2 ? 'true' : 'false');
     }
 
-    var scBtns = document.querySelectorAll('#par-scheme-pills .pill-btn[data-scheme]');
+    var scBtns = document.querySelectorAll('#parallel-control-bar [data-scheme], #parallel-control-bar [data-par-scheme]');
     for (var k = 0; k < scBtns.length; k++) {
-      var a3 = scBtns[k].getAttribute('data-scheme') === scheme;
+      var schVal = scBtns[k].getAttribute('data-scheme') || scBtns[k].getAttribute('data-par-scheme') || '';
+      var a3 = schVal === scheme;
       scBtns[k].classList.toggle('active', a3);
       scBtns[k].setAttribute('aria-pressed', a3 ? 'true' : 'false');
+    }
+
+    var dpBtn = $('btn-dp-attn-toggle');
+    if (dpBtn) {
+      var dpOn = Boolean(r.cfg && r.cfg.dp_attn_enabled);
+      dpBtn.classList.toggle('active', dpOn);
+      dpBtn.setAttribute('aria-pressed', dpOn ? 'true' : 'false');
+      dpBtn.textContent = dpOn ? 'DP-Attn: 开' : 'DP-Attn: 关';
     }
 
     var suBtns = document.querySelectorAll('#par-scaleup-pills .pill-btn[data-scaleup]');
@@ -4659,9 +4905,9 @@
       }
     }
 
-    var chartBtns = document.querySelectorAll('#parallel-chart-mode .seg-btn[data-par-chart]');
+    var chartBtns = document.querySelectorAll('#parallel-chart-mode [data-par-chart], #parallel-chart-mode [data-par-mode]');
     for (var c = 0; c < chartBtns.length; c++) {
-      var cm = chartBtns[c].getAttribute('data-par-chart') || 'decode';
+      var cm = chartBtns[c].getAttribute('data-par-chart') || chartBtns[c].getAttribute('data-par-mode') || 'decode';
       var a6 = cm === state.parallelChartMode;
       chartBtns[c].classList.toggle('active', a6);
       chartBtns[c].setAttribute('aria-pressed', a6 ? 'true' : 'false');
@@ -4907,18 +5153,20 @@
       var matchesCfg = (s.tp === curTp && s.cp === curCp && (s.cp <= 1 || sScheme === curScheme));
       if (s.tp === 1 && s.cp === 1) {
         var pSingle = s.with_scale_up || s.without_scale_up;
+        var isDpRow = Boolean(s.is_dp_attn || sCid === 'dp_attn');
         if (pSingle) {
           flatRows.push({
             candidateId: sCid,
-            label: s.label || 'Single GPU (1x)',
+            label: s.label || (isDpRow ? 'DP-Attention (TP=1)' : 'Single GPU (1x)'),
             tp: 1,
             cp: 1,
             cp_scheme: sScheme,
-            linkKind: 'single',
+            linkKind: isDpRow ? 'scaleup' : 'single',
             scaleUpAction: 'auto',
+            isDpAttn: isDpRow,
             pt: pSingle,
             isRecommended: matchesRec(effSu ? recSuTbl : recPcieTbl, sCid, 1, 1, sScheme),
-            isCurrent: (curTp === 1 && curCp === 1)
+            isCurrent: (curTp === 1 && curCp === 1 && (isDpRow ? Boolean(r.cfg.dp_attn_enabled) : !r.cfg.dp_attn_enabled))
           });
         }
         continue;
@@ -5041,7 +5289,7 @@
       }
 
       html.push(
-        '<tr data-candidate-id="' + escapeHtml(item.candidateId) + '" data-par-tp="' + item.tp + '" data-par-cp="' + item.cp + '" data-par-scheme="' + escapeHtml(item.cp_scheme) + '" data-par-scaleup="' + escapeHtml(item.scaleUpAction) + '" class="' + (item.isCurrent ? 'row-active' : '') + '" style="cursor:pointer" title="点击应用该并行方案 (' + escapeHtml(item.label) + ')">' +
+        '<tr data-candidate-id="' + escapeHtml(item.candidateId) + '" data-par-tp="' + item.tp + '" data-par-cp="' + item.cp + '" data-par-scheme="' + escapeHtml(item.cp_scheme) + '" data-par-scaleup="' + escapeHtml(item.scaleUpAction) + '"' + (item.isDpAttn ? ' data-par-dp-attn="1"' : '') + ' class="' + (item.isCurrent ? 'row-active' : '') + '" style="cursor:pointer" title="点击应用该并行方案 (' + escapeHtml(item.label) + ')">' +
           '<td><strong>' + escapeHtml(item.label) + '</strong> ' + linkBadge + recRowTag +
             '<br><span style="font-size:0.73rem;color:var(--text-muted)">' + escapeHtml(pt.link_label || '') + '</span>' +
           '</td>' +
@@ -5062,16 +5310,551 @@
   function applyParallelStrategy(tp, cp, cpScheme, scaleUpMode, toastMsg) {
     state.syncing = true;
     try {
-      if (tp !== undefined && tp !== null) setInputValue('inp-tp', tp);
-      if (cp !== undefined && cp !== null) setInputValue('inp-cp', cp);
-      if (cpScheme) setInputValue('inp-cp-scheme', normalizeCpScheme(cpScheme));
-      if (scaleUpMode) setInputValue('inp-scaleup-mode', normalizeScaleUpMode(scaleUpMode));
+      if (tp !== undefined && tp !== null) {
+        setInputValue('inp-tp', tp);
+        if (state.baseCfg) state.baseCfg.tp_size = Number(tp);
+      }
+      if (cp !== undefined && cp !== null) {
+        setInputValue('inp-cp', cp);
+        if (state.baseCfg) state.baseCfg.cp_size = Number(cp);
+      }
+      if (cpScheme) {
+        var normInfSch = normalizeCpScheme(cpScheme);
+        setInputValue('inp-cp-scheme', normInfSch);
+        if (state.baseCfg) state.baseCfg.cp_scheme = normInfSch;
+      }
+      if (scaleUpMode) {
+        var normSuM = normalizeScaleUpMode(scaleUpMode);
+        setInputValue('inp-scaleup-mode', normSuM);
+        if (state.baseCfg) state.baseCfg.scale_up_mode = normSuM;
+      }
     } finally {
       state.syncing = false;
     }
     markCustomPreset();
     recalculate();
     if (toastMsg) showToast(toastMsg);
+  }
+
+  function applyTrainParallelStrategy(tp, cp, cpScheme, spEnabled, toastMsg) {
+    state.syncing = true;
+    try {
+      if (tp !== undefined && tp !== null) {
+        setInputValue('inp-train-tp', tp);
+        if (state.baseCfg) state.baseCfg.train_tp_size = Number(tp);
+      }
+      if (cp !== undefined && cp !== null) {
+        setInputValue('inp-train-cp', cp);
+        if (state.baseCfg) state.baseCfg.train_cp_size = Number(cp);
+      }
+      if (cpScheme) {
+        var normTrSch = normalizeTrainCpScheme(cpScheme);
+        setInputValue('inp-train-cp-scheme', normTrSch);
+        if (state.baseCfg) state.baseCfg.train_cp_scheme = normTrSch;
+      }
+      if (spEnabled !== undefined && spEnabled !== null) {
+        var spBool = Boolean(spEnabled);
+        setInputValue('inp-train-sp', spBool);
+        if (state.baseCfg) state.baseCfg.train_sp_enabled = spBool;
+      }
+    } finally {
+      state.syncing = false;
+    }
+    markCustomPreset();
+    recalculate();
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function toggleDpAttn() {
+    var cur = (state.lastResult && state.lastResult.cfg)
+      ? Boolean(state.lastResult.cfg.dp_attn_enabled)
+      : boolVal('inp-dp-attn', state.baseCfg ? state.baseCfg.dp_attn_enabled : false);
+    var next = !cur;
+    state.syncing = true;
+    try {
+      setInputValue('inp-dp-attn', next);
+      if (state.baseCfg) state.baseCfg.dp_attn_enabled = next;
+    } finally {
+      state.syncing = false;
+    }
+    markCustomPreset();
+    recalculate();
+    showToast(next ? '已开启推理 DP-Attention (零 Attention TP 通信, 1.0x KV)' : '已关闭推理 DP-Attention');
+  }
+
+  function togglePdDisagg() {
+    var cur = (state.lastResult && state.lastResult.cfg)
+      ? Boolean(state.lastResult.cfg.pd_disagg_enabled)
+      : boolVal('inp-pd-disagg', state.baseCfg ? state.baseCfg.pd_disagg_enabled : false);
+    var next = !cur;
+    state.syncing = true;
+    try {
+      setInputValue('inp-pd-disagg', next);
+      if (state.baseCfg) state.baseCfg.pd_disagg_enabled = next;
+    } finally {
+      state.syncing = false;
+    }
+    markCustomPreset();
+    recalculate();
+    showToast(next ? '已开启 PD 分离 KV 传输约束评估' : '已关闭 PD 分离 KV 传输约束');
+  }
+
+  function fmtRHideShort(val) {
+    if (typeof val !== 'number' || !isFinite(val)) return '--';
+    if (val >= 99.0) return '>99x';
+    return fmtNum(val, 2) + 'x';
+  }
+
+  function renderTrainFabricCard(container, pt, fabricKind, isActiveFabric, r, tpSuite) {
+    if (!container) return;
+    container.classList.toggle('is-active-link', Boolean(isActiveFabric));
+    if (!pt) {
+      container.innerHTML =
+        '<div class="empty-state">' +
+          '<p class="empty-state-title">暂无该互联模式训练仿真点</p>' +
+        '</div>';
+      return;
+    }
+
+    var titleMap = {
+      scale_up: 'Scale-Up 域内高速互联 (NVLink / HCCS / IF)',
+      scale_out_rdma: 'Scale-Out 跨机 RDMA (IB / RoCEv2)',
+      pcie_only: 'PCIe-Only P2P 互联 (无高速域)'
+    };
+    var title = titleMap[fabricKind] || '训练互联';
+    var subText = (pt.link_label || fabricKind) + ' | 有效 BW ' + fmtNum(pt.bw_eff_gbs, 1) + ' GB/s';
+    var modeDesc = 'TP=' + pt.tp + ' x CP=' + pt.cp + ' (' + trainCpSchemeLabel(pt.cp_scheme) + (pt.sp_enabled ? ', SP' : '') + ')' +
+      (tpSuite && tpSuite.world_size <= 1 ? (' [参考 P=' + pt.world_size + ']') : '');
+
+    // Block 1: Fwd+Bwd Compute & Net Speedup
+    var effPct = typeof pt.scaling_efficiency_pct === 'number' ? pt.scaling_efficiency_pct : 100;
+    var b1St = !pt.head_feasible ? 'fail' : (effPct >= 75 ? 'pass' : (effPct >= 50 ? 'warn' : 'fail'));
+    var b1Val = '净加速 ' + fmtNum(pt.train_net_speedup, 2) + 'x | 扩展效率 ' + fmtNum(effPct, 1) + '%';
+    var b1Sub = '本地 Fwd ' + fmtLatencyMs(pt.t_fwd_local_ms) + ' + Bwd ' + fmtLatencyMs(pt.t_bwd_local_ms) +
+      ' = ' + fmtLatencyMs(pt.t_comp_total_ms) + ' | 端到端 ' + fmtLatencyMs(pt.t_total_ms);
+
+    // Block 2: Exposed Comm & R_hide_fwd / R_hide_bwd
+    var commPct = typeof pt.comm_overhead_pct === 'number' ? pt.comm_overhead_pct : 0;
+    var b2St = commPct > 55 ? 'fail' : (commPct > 25 ? 'warn' : 'pass');
+    var b2Val = '暴露通信 ' + fmtNum(commPct, 1) + '% (' + fmtLatencyMs(pt.t_comm_exposed_ms) + ')';
+    var b2Sub = 'R_hide,fwd=' + fmtRHideShort(pt.r_hide_fwd) + ' | R_hide,bwd=' + fmtRHideShort(pt.r_hide_bwd) +
+      ' | 原始通信 ' + fmtLatencyMs(pt.t_comm_raw_ms) +
+      (pt.causal_load_imbalance_x > 1.05 ? (' | 因果失衡 ' + fmtNum(pt.causal_load_imbalance_x, 2) + 'x!') : '');
+    var b2BarPct = clamp(100 - commPct, 4, 100);
+
+    // Block 3: Protocol Specifics (MagiSparse / USP / TopK-Union / TP+SP)
+    var b3St = 'pass';
+    var b3Badge = trainCpSchemeLabel(pt.cp_scheme);
+    var b3Val = '协议通信量: CP ' + fmtBytes(pt.cp_comm_bytes_layer) + '/L | TP ' + fmtBytes(pt.tp_comm_bytes_layer) + '/L';
+    var b3Sub = '';
+    if (!pt.head_feasible) {
+      b3St = 'fail';
+      b3Badge = '头数越界';
+      b3Val = 'Head 切分不可行 (H_q 无法满足当前并行度)';
+      b3Sub = pt.verdict_note || '请降低 Ulysses/TP 并行度或改用 ZigZag Ring / MagiSparse CP.';
+    } else if (pt.cp_scheme === 'sparse_dispatch' && pt.magisparse_detail) {
+      var md = pt.magisparse_detail;
+      b3Badge = md.hier_active ? '3-Stage 分层' : '因果剪枝';
+      b3Val = 'MagiSparse 有效因子 f_eff=' + fmtNum(md.f_effective, 3) + ' (' + fmtNum((1 - md.f_effective) * 100, 1) + '% 剪枝)';
+      b3Sub = '2-Stage ' + fmtNum(md.f_hier_2stage_mean, 3) + ' / 3-Stage 峰值 ' + fmtNum(md.f_hier_3stage_peak, 3) +
+        (md.cross_branch_overlap ? ' | 跨分支重叠' : '') +
+        (md.kl_bwd_prefetch_overlap ? ' | KL Bwd 预取重叠' : '');
+    } else if (pt.cp_scheme === 'usp' && pt.usp_breakdown) {
+      var ub = pt.usp_breakdown;
+      b3St = ub.kv_dup_usp > 1.01 ? 'warn' : 'pass';
+      b3Badge = 'USP ' + ub.cp_u + 'u x ' + ub.cp_r + 'r';
+      b3Val = '域内 A2A ' + fmtNum(ub.intra_bytes_fb_mb, 1) + ' MB | 跨机 Ring ' + fmtNum(ub.inter_bytes_fb_mb, 1) + ' MB';
+      b3Sub = 'Ulysses KV 复制 ' + fmtNum(ub.kv_dup_usp, 1) + 'x | 跨机 KV 缩放 ' + fmtNum(ub.inter_ring_kv_scale, 2) + 'x' +
+        ' (' + ub.intra_link_label + ' + ' + ub.inter_link_label + ')';
+    } else if (pt.cp_scheme === 'topk_union') {
+      b3St = pt.topk_union_saturated ? 'warn' : 'pass';
+      b3Badge = pt.topk_union_saturated ? '并集饱和' : '块并集剪枝';
+      b3Val = 'TopK-Union 通信因子 f_eff=' + fmtNum(pt.f_sparse_eff, 3) + (pt.topk_union_saturated ? ' (>95% 饱和!)' : '');
+      b3Sub = pt.topk_union_saturated
+        ? 'N < 100K 时块并集趋近全量通信 (MSA2 Fig 16), 建议改用 MagiSparse 因果剪枝.'
+        : '长上下文块并集有效压缩通信量, 含设备端元数据合并开销.';
+    } else if (pt.cp_scheme === 'ulysses') {
+      b3St = (pt.kv_dup_ulysses > 1.01 || pt.ulysses_idx_head_short) ? 'warn' : 'pass';
+      b3Badge = pt.kv_dup_ulysses > 1.01 ? ('KV 复制 ' + fmtNum(pt.kv_dup_ulysses, 0) + 'x') : '1.0x 零复制';
+      b3Val = 'Ulysses A2A 阻塞通信 ' + fmtBytes(pt.cp_comm_bytes_layer) + '/L';
+      b3Sub = 'KV 复制 ' + fmtNum(pt.kv_dup_ulysses, 1) + 'x' + (pt.ulysses_idx_head_short ? ' | 警告: 索引头数 H_I 不足' : '');
+    } else {
+      b3St = (pt.causal_load_imbalance_x > 1.05 || pt.kv_dup_main > 1.01) ? 'warn' : 'pass';
+      b3Badge = pt.causal_load_imbalance_x > 1.05 ? ('失衡 ' + fmtNum(pt.causal_load_imbalance_x, 2) + 'x') : (pt.sp_enabled ? 'SP 均衡' : '无 SP');
+      b3Sub = 'TP KV 复制 ' + fmtNum(pt.kv_dup_main, 1) + 'x | Megatron SP: ' + (pt.sp_enabled ? '已开启 (1/TP 激活)' : '未开启') +
+        (pt.swa_halo_hops > 0 ? (' | SWA Halo ' + pt.swa_halo_hops + ' 跳') : '');
+    }
+
+    // Block 4: Activation VRAM/GPU
+    var vramCap = (r && r.hw ? r.hw.vram_gb : 80) * 0.85;
+    var actGib = typeof pt.act_mem_per_gpu_gib === 'number' ? pt.act_mem_per_gpu_gib : 0;
+    var b4St = actGib > vramCap ? 'fail' : (actGib > vramCap * 0.75 ? 'warn' : 'pass');
+    var b4Val = '单卡激活显存 ' + fmtNum(actGib, 2) + ' GiB / 85% 线 ' + fmtNum(vramCap, 1) + ' GiB';
+    var b4Sub = pt.verdict_note || '含选择性重算检查点, 活跃层 QKV/O 与 O_buf/P_saved.';
+
+    var rows = [
+      { label: '1. Fwd+Bwd 计算与净加速', st: b1St, badge: fmtNum(effPct, 0) + '% 效率', val: b1Val, sub: b1Sub, bar: null },
+      { label: '2. 暴露通信占比与掩盖比', st: b2St, badge: fmtNum(commPct, 1) + '% 暴露', val: b2Val, sub: b2Sub, bar: b2BarPct },
+      { label: '3. 协议特征 (MagiSparse / USP / SP)', st: b3St, badge: b3Badge, val: b3Val, sub: b3Sub, bar: null },
+      { label: '4. 单卡激活显存与裁决', st: b4St, badge: actGib > vramCap ? 'OOM 超限' : '显存安全', val: b4Val, sub: b4Sub, bar: null }
+    ];
+
+    var rowsHtml = [];
+    for (var i = 0; i < rows.length; i++) {
+      var rw = rows[i];
+      var rSc = statusClass(rw.st);
+      rowsHtml.push(
+        '<div class="par-constraint-row ' + rSc + '">' +
+          '<div class="par-row-top">' +
+            '<span class="par-row-label">' + mathHtml(rw.label) + '</span>' +
+            '<span class="badge ' + rSc + '">' + mathHtml(rw.badge) + '</span>' +
+          '</div>' +
+          '<div class="par-row-val">' + mathHtml(rw.val) + '</div>' +
+          '<div class="par-row-sub">' + mathHtml(rw.sub) + '</div>' +
+          (rw.bar !== null
+            ? ('<div class="par-mini-bar"><div class="par-mini-bar-fill ' + rSc + '" style="width:' + rw.bar.toFixed(1) + '%"></div></div>')
+            : '') +
+        '</div>'
+      );
+    }
+
+    container.innerHTML =
+      '<header class="par-card-head">' +
+        '<div>' +
+          '<h3 class="par-card-title">' + escapeHtml(title) + '</h3>' +
+          '<p class="par-card-sub">' + mathHtml(subText + ' | ' + modeDesc) + '</p>' +
+        '</div>' +
+        '<div class="par-card-badges">' +
+          (isActiveFabric ? '<span class="badge status-info">当前生效</span>' : '') +
+          '<span class="badge ' + statusClass(pt.feasible_status) + '">' + escapeHtml(pt.feasible_label || statusLabelCn(pt.feasible_status)) + '</span>' +
+        '</div>' +
+      '</header>' +
+      '<div class="par-constraint-list">' + rowsHtml.join('') + '</div>';
+  }
+
+  function renderTabTrainParallel(r) {
+    var tpSuite = r && r.training_parallel ? r.training_parallel : null;
+    var bar = $('train-parallel-bar');
+    var banner = $('train-verdict-banner');
+    var cardSu = $('train-card-scaleup');
+    var cardSo = $('train-card-scaleout');
+    var cardPc = $('train-card-pcie');
+    var tbody = document.querySelector('#train-strategy-table tbody');
+
+    if (!tpSuite) {
+      if (banner) banner.innerHTML = '';
+      if (cardSu) cardSu.innerHTML = '';
+      if (cardSo) cardSo.innerHTML = '';
+      if (cardPc) cardPc.innerHTML = '';
+      if (tbody) tbody.innerHTML = '';
+      return;
+    }
+
+    // 1. Sync #train-parallel-bar pill active states
+    if (bar) {
+      var tpBtns = bar.querySelectorAll('[data-train-tp]');
+      for (var i = 0; i < tpBtns.length; i++) {
+        var aTp = Number(tpBtns[i].getAttribute('data-train-tp')) === tpSuite.tp_size;
+        tpBtns[i].classList.toggle('active', aTp);
+        tpBtns[i].setAttribute('aria-pressed', aTp ? 'true' : 'false');
+      }
+      var cpBtns = bar.querySelectorAll('[data-train-cp]');
+      for (var j = 0; j < cpBtns.length; j++) {
+        var aCp = Number(cpBtns[j].getAttribute('data-train-cp')) === tpSuite.cp_size;
+        cpBtns[j].classList.toggle('active', aCp);
+        cpBtns[j].setAttribute('aria-pressed', aCp ? 'true' : 'false');
+      }
+      var schBtns = bar.querySelectorAll('[data-train-scheme]');
+      for (var k = 0; k < schBtns.length; k++) {
+        var aSch = schBtns[k].getAttribute('data-train-scheme') === tpSuite.cp_scheme;
+        schBtns[k].classList.toggle('active', aSch);
+        schBtns[k].setAttribute('aria-pressed', aSch ? 'true' : 'false');
+      }
+      var spBtn = $('btn-train-sp-toggle');
+      if (spBtn) {
+        var spOn = Boolean(tpSuite.sp_enabled);
+        spBtn.classList.toggle('active', spOn);
+        spBtn.setAttribute('aria-pressed', spOn ? 'true' : 'false');
+        spBtn.textContent = spOn ? 'SP: 开' : 'SP: 关';
+      }
+    }
+
+    var evalPt = tpSuite.eval_point || tpSuite.active || {};
+    var rec = tpSuite.recommended_strategy || {};
+    var recSu = rec.scale_up || null;
+    var recSo = rec.scale_out || null;
+
+    // 2. Verdict banner
+    if (banner) {
+      var st = String(evalPt.feasible_status || 'info').toLowerCase();
+      banner.style.borderLeftColor = st === 'fail'
+        ? 'var(--color-fail)'
+        : (st === 'warn' ? 'var(--color-warn)' : 'var(--color-pass)');
+
+      var parts = [];
+      if (tpSuite.world_size <= 1) {
+        parts.push('当前训练单卡 1x -> 对比视图与策略矩阵按 P=' + tpSuite.p_ref + ' (TP=' + tpSuite.eval_tp + ', CP=' + tpSuite.eval_cp + ', ' + trainCpSchemeLabel(tpSuite.cp_scheme) + ') 仿真');
+      } else {
+        parts.push('当前训练并行: TP=' + tpSuite.tp_size + ' x CP=' + tpSuite.cp_size + ' (P=' + tpSuite.world_size + ', ' + trainCpSchemeLabel(tpSuite.cp_scheme) + (tpSuite.sp_enabled ? ', Megatron SP' : ', 无 SP') + ')');
+      }
+      if (tpSuite.crosses_scale_up_domain) {
+        parts.push('[Scale-Up 域溢出] P=' + evalPt.world_size + ' > 单域上限 ' + tpSuite.scale_up_domain_size + ' 卡, CP 溢出至 ' + (tpSuite.scale_out_profile ? tpSuite.scale_out_profile.proto : 'Scale-Out RDMA'));
+      } else {
+        parts.push('域内互联: ' + (tpSuite.fabric_label || 'Scale-Up') + ' (单域上限 ' + tpSuite.scale_up_domain_size + ' 卡)');
+      }
+      if (evalPt.verdict_note) parts.push(evalPt.verdict_note);
+
+      var tags = [];
+      if (tpSuite.crosses_scale_up_domain) {
+        tags.push('<span class="badge status-warn">跨 Scale-Up 域 -> Scale-Out RDMA</span>');
+      } else {
+        tags.push('<span class="badge status-info">Scale-Up 域内 (' + tpSuite.scale_up_domain_size + ' 卡)</span>');
+      }
+      if (recSu && recSu.label) {
+        tags.push('<span class="badge ' + statusClass(recSu.status) + '" title="' + escapeHtml(recSu.reason || '') + '">域内推荐: ' + escapeHtml(recSu.label) + '</span>');
+      }
+      if (recSo && recSo.label) {
+        tags.push('<span class="badge ' + statusClass(recSo.status) + '" title="' + escapeHtml(recSo.reason || '') + '">跨机推荐: ' + escapeHtml(recSo.label) + '</span>');
+      }
+      tags.push('<span class="badge ' + statusClass(evalPt.feasible_status) + '">' + escapeHtml(evalPt.feasible_label || statusLabelCn(evalPt.feasible_status)) + '</span>');
+
+      banner.innerHTML =
+        '<div class="banner-main">' +
+          '<span class="banner-kicker">Training Parallelism (Fwd+Bwd | TP+SP / Ring / ZigZag / USP / MagiSparse)</span>' +
+          '<span class="banner-text">' + mathHtml(parts.join(' | ')) + '</span>' +
+        '</div>' +
+        '<div class="banner-tags">' + tags.join('') + '</div>';
+    }
+
+    // 3. Three fabric comparison cards
+    var fc = tpSuite.fabric_compare || {};
+    var activeFab = !r.hw.has_nvlink
+      ? 'pcie_only'
+      : (tpSuite.crosses_scale_up_domain ? 'scale_out_rdma' : 'scale_up');
+    renderTrainFabricCard(cardSu, fc.scale_up, 'scale_up', activeFab === 'scale_up', r, tpSuite);
+    renderTrainFabricCard(cardSo, fc.scale_out_rdma, 'scale_out_rdma', activeFab === 'scale_out_rdma', r, tpSuite);
+    renderTrainFabricCard(cardPc, fc.pcie_only, 'pcie_only', activeFab === 'pcie_only', r, tpSuite);
+
+    // 4. Training strategy table (clickable rows)
+    if (tbody) {
+      var matrix = Array.isArray(tpSuite.strategy_matrix) ? tpSuite.strategy_matrix : [];
+      var rowsHtml = [];
+      for (var m = 0; m < matrix.length; m++) {
+        var row = matrix[m];
+        if (!row) continue;
+        var ptAct = row.active || row.scale_up || {};
+        var ptSu = row.scale_up || ptAct;
+        var ptSo = row.scale_out_rdma || ptAct;
+        var ptPc = row.pcie_only || ptAct;
+        var isCur = (row.tp === tpSuite.tp_size && row.cp === tpSuite.cp_size && (row.cp <= 1 || row.cp_scheme === tpSuite.cp_scheme));
+        var isRecSu = Boolean(recSu && recSu.id === row.id);
+        var isRecSo = Boolean(recSo && recSo.id === row.id);
+        var extraTag = '';
+        if (isRecSu) extraTag += ' <span class="micro-tag tag-accent">域内推荐</span>';
+        if (isRecSo) extraTag += ' <span class="micro-tag tag-pass">跨机推荐</span>';
+        if (ptAct.topk_union_saturated) extraTag += ' <span class="micro-tag tag-warn">并集饱和</span>';
+        if (ptAct.causal_load_imbalance_x > 1.05) extraTag += ' <span class="micro-tag tag-warn">失衡 ' + fmtNum(ptAct.causal_load_imbalance_x, 2) + 'x</span>';
+
+        var effCls = ptAct.scaling_efficiency_pct >= 75 ? 'delta-pos' : (ptAct.scaling_efficiency_pct < 50 ? 'delta-neg' : 'delta-neutral');
+        rowsHtml.push(
+          '<tr data-train-row-tp="' + row.tp + '" data-train-row-cp="' + row.cp + '" data-train-row-scheme="' + escapeHtml(row.cp_scheme) + '" data-train-row-sp="' + (row.sp_enabled ? '1' : '0') + '" class="' + (isCur ? 'row-active' : '') + '" style="cursor:pointer" title="点击应用该训练并行策略 (' + escapeHtml(row.label) + ')">' +
+            '<td><strong>' + escapeHtml(row.label) + '</strong>' + extraTag +
+              '<br><span style="font-size:0.73rem;color:var(--text-muted)">TP=' + row.tp + ' x CP=' + row.cp + ' | 激活 ' + fmtNum(ptAct.act_mem_per_gpu_gib, 2) + ' GiB/卡</span>' +
+            '</td>' +
+            '<td class="mono"><strong>' + fmtNum(ptSu.train_net_speedup, 2) + 'x</strong><br><span style="font-size:0.73rem;color:var(--text-muted)">' + fmtLatencyMs(ptSu.t_total_ms) + ' | 通信 ' + fmtNum(ptSu.comm_overhead_pct, 1) + '%</span></td>' +
+            '<td class="mono"><strong>' + fmtNum(ptSo.train_net_speedup, 2) + 'x</strong><br><span style="font-size:0.73rem;color:var(--text-muted)">' + fmtLatencyMs(ptSo.t_total_ms) + ' | 通信 ' + fmtNum(ptSo.comm_overhead_pct, 1) + '%</span></td>' +
+            '<td class="mono">' + fmtNum(ptAct.comm_overhead_pct, 1) + '%<br><span style="font-size:0.73rem;color:var(--text-muted)">' + mathHtml('R_f ' + fmtRHideShort(ptAct.r_hide_fwd) + ' / R_b ' + fmtRHideShort(ptAct.r_hide_bwd)) + '</span></td>' +
+            '<td class="mono"><span class="' + effCls + '">' + fmtNum(ptAct.scaling_efficiency_pct, 1) + '%</span><br><span style="font-size:0.73rem;color:var(--text-muted)">净加速 ' + fmtNum(ptAct.train_net_speedup, 2) + 'x</span></td>' +
+            '<td><span class="badge ' + statusClass(ptAct.feasible_status) + '">' + escapeHtml(ptAct.feasible_label || statusLabelCn(ptAct.feasible_status)) + '</span><br><span class="mono" style="font-size:0.72rem;color:var(--text-muted)">PCIe ' + fmtNum(ptPc.train_net_speedup, 2) + 'x</span></td>' +
+          '</tr>'
+        );
+      }
+      tbody.innerHTML = rowsHtml.join('');
+    }
+  }
+
+  function renderTabPdComm(r) {
+    var pdPanel = $('pd-disagg-panel');
+    var commGrid = $('comm-constraints-grid');
+    var pd = r && r.pd_disagg ? r.pd_disagg : null;
+    var commList = (r && Array.isArray(r.comm_constraints)) ? r.comm_constraints : [];
+
+    // 1. #pd-disagg-panel
+    if (pdPanel) {
+      if (!pd) {
+        pdPanel.innerHTML =
+          '<div class="empty-state">' +
+            '<p class="empty-state-title">当前引擎未返回 PD 分离仿真数据 (pd_disagg)</p>' +
+          '</div>';
+      } else {
+        var pc = pd.prefix_cache_bw_gbs || {};
+        var dp = pd.dp_attn_summary || {};
+        var ssdOn = Boolean(r.cfg && r.cfg.ssd_offload);
+        var hMaxPct = (typeof pc.h_max_rdma === 'number' && isFinite(pc.h_max_rdma))
+          ? (pc.h_max_rdma * 100.0)
+          : 0;
+        var pdSt = statusClass(pd.feasible_status);
+        var rdmaBwEff = fmtNum(pd.scale_out_bw_eff_gbs, 1);
+
+        var heroCards = [
+          {
+            label: '单请求全量 KV 迁移量',
+            val: fmtNum(pd.kv_transfer_gib_per_req, 2) + ' GiB',
+            sub: Math.round(pd.kv_bytes_per_tok_model || 0) + ' B/tok | 批总量 ' + fmtNum(pd.kv_transfer_gb_batch, 2) + ' GB'
+          },
+          {
+            label: 'Scale-Up 域内传输',
+            val: fmtLatencyMs(pd.t_xfer_scaleup_ms),
+            sub: '有效 ' + fmtNum(pd.scale_up_bw_eff_gbs, 0) + ' GB/s | 占 TTFT ' + fmtNum(pd.xfer_to_ttft_scaleup_pct, 1) + '%'
+          },
+          {
+            label: 'Scale-Out RDMA 传输',
+            val: fmtLatencyMs(pd.t_xfer_rdma_ms),
+            sub: (pd.scale_out_proto || 'RDMA') + ' (' + rdmaBwEff + ' GB/s eff) | 400G ' + fmtLatencyMs(pd.t_xfer_rdma_400g_ms) + ' / 800G ' + fmtLatencyMs(pd.t_xfer_rdma_800g_ms)
+          },
+          {
+            label: 'PCIe-Only 主机转发',
+            val: fmtLatencyMs(pd.t_xfer_pcie_ms),
+            sub: '跨机 PCIe 中转基线 (无 RDMA 直连参考)'
+          },
+          {
+            label: '逐层流水暴露 TTFT',
+            val: fmtLatencyMs(pd.t_exposed_pipeline_rdma_ms),
+            sub: 'Prefill TTFT ' + fmtLatencyMs(pd.ttft_prefill_ms) + ' | RDMA 占比 ' + fmtNum(pd.xfer_to_ttft_rdma_pct, 1) + '%'
+          },
+          {
+            label: 'MFlashKV 尾块热启动',
+            val: fmtNum(pd.mflashkv_tail_warmup_mib, 1) + ' MiB',
+            sub: (ssdOn ? 'SSD 卸载已开启 (<=512 MiB 上限) | RDMA ' : '未开 SSD 卸载 (全量 KV) | RDMA ') + fmtLatencyMs(pd.mflashkv_tail_warmup_t_rdma_ms)
+          }
+        ];
+
+        var heroHtml = [];
+        for (var hi = 0; hi < heroCards.length; hi++) {
+          var hcSt = (hi === 2 || hi === 4) ? pdSt : (hi === 5 && ssdOn ? 'status-pass' : 'status-info');
+          heroHtml.push(
+            '<div class="pd-metric-card ' + hcSt + '">' +
+              '<span class="pd-metric-label">' + mathHtml(heroCards[hi].label) + '</span>' +
+              '<span class="pd-metric-val">' + mathHtml(heroCards[hi].val) + '</span>' +
+              '<span class="pd-metric-sub">' + mathHtml(heroCards[hi].sub) + '</span>' +
+            '</div>'
+          );
+        }
+
+        var bwLawClass = (pc.h80 > (pc.rdma_bw_gbs || 40)) ? 'status-warn' : 'status-pass';
+        var dpCls = dp.enabled ? 'status-pass' : (dp.fits_single_gpu_vram ? 'status-info' : 'status-warn');
+        var dpSummaryText = (dp.enabled ? '已开启 DP-Attention' : 'DP-Attention 未开启') +
+          ' | Attention TP 通信 0 us, KV 复制 1.0x, G_loc=' + fmtNum(dp.g_loc, 1) +
+          ', MMA ' + fmtNum((dp.mma_util || 0) * 100, 1) + '% | ' +
+          (dp.fits_single_gpu_vram ? '单卡 VRAM 可容纳' : '单卡 VRAM 紧张 (需 CP 或 MFlashKV)') +
+          ' | ' + (dp.afd_note || 'AFD EP16 / INT8 Combine');
+
+        pdPanel.innerHTML =
+          '<div class="pd-panel-header">' +
+            '<div class="pd-panel-title-wrap">' +
+              '<span class="pd-panel-kicker">PD Disaggregation KV-Transfer &amp; Prefix-Cache Bandwidth Law</span>' +
+              '<h3 class="pd-panel-title">Prefill-Decode 分离传输墙, Prefix-Cache 带宽定律与 DP-Attention / AFD</h3>' +
+            '</div>' +
+            '<div class="pd-panel-actions">' +
+              '<span class="badge ' + pdSt + '">' + statusLabelCn(pd.feasible_status) + '</span>' +
+              '<span class="badge status-info">建议 P:D = ' + escapeHtml(pd.recommended_p_to_d_ratio || '1:1') + '</span>' +
+              '<button type="button" id="btn-pd-disagg-toggle" class="par-pill-btn' + (pd.enabled ? ' active' : '') + '" aria-pressed="' + (pd.enabled ? 'true' : 'false') + '">' +
+                (pd.enabled ? 'PD 约束: 开' : 'PD 约束: 关') +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="pd-hero-grid">' + heroHtml.join('') + '</div>' +
+          '<div class="pd-subgrid">' +
+            '<div class="pd-detail-box">' +
+              '<div class="pd-panel-actions">' +
+                '<span class="pd-detail-title">MSA2 App. A Eq. 28 Prefix-Cache 读带宽定律</span>' +
+                '<span class="badge ' + bwLawClass + '">' + mathHtml('h_max(RDMA) = ' + fmtNum(hMaxPct, 1) + '%') + '</span>' +
+              '</div>' +
+              '<div class="pd-detail-text">' +
+                mathHtml('h=50%: ' + fmtNum(pc.h50, 1) + ' GB/s | h=80%: ' + fmtNum(pc.h80, 1) + ' GB/s | h=90%: ' + fmtNum(pc.h90, 1) + ' GB/s vs RDMA ' + fmtNum(pc.rdma_bw_gbs, 1) + ' GB/s (吞吐 mu_p=' + fmtCompactInt(pc.mu_p_tok_s || 0) + ' tok/s)') +
+              '</div>' +
+            '</div>' +
+            '<div class="pd-detail-box">' +
+              '<div class="pd-panel-actions">' +
+                '<span class="pd-detail-title">DP-Attention &amp; AFD EP16 协同摘要</span>' +
+                '<span class="badge ' + dpCls + '">' + (dp.enabled ? 'DP-Attn ON' : 'DP-Attn OFF') + '</span>' +
+              '</div>' +
+              '<div class="pd-detail-text">' + mathHtml(dpSummaryText) + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="pd-note-strip">' + mathHtml(pd.verdict_note || '') + '</div>';
+      }
+    }
+
+    // 2. #comm-constraints-grid (all 6 CC1..CC6 cards)
+    if (commGrid) {
+      if (commList.length === 0) {
+        commGrid.innerHTML =
+          '<div class="empty-state">' +
+            '<p class="empty-state-title">暂无 6 大通信约束卡片数据</p>' +
+          '</div>';
+        return;
+      }
+
+      var cardsHtml = [];
+      for (var i = 0; i < commList.length; i++) {
+        var c = commList[i];
+        if (!c) continue;
+        var sc = statusClass(c.status);
+        var eqMain = c.formula_latex ? texHtml(c.formula_latex, true) : '';
+        var eqLive = c.formula_live_latex ? ('<div class="constraint-eq-live">' + texHtml(c.formula_live_latex, false) + '</div>') : '';
+        var eqBlock = (eqMain || eqLive)
+          ? ('<div class="constraint-equation">' +
+               '<span class="constraint-eq-label">Communication Law</span>' +
+               '<div class="constraint-eq-math">' + eqMain + '</div>' +
+               eqLive +
+             '</div>')
+          : '';
+
+        cardsHtml.push(
+          '<article class="comm-card ' + sc + '" data-comm-id="' + escapeHtml(c.id) + '">' +
+            '<div class="comm-card-head">' +
+              '<div class="comm-card-head-left">' +
+                '<span class="comm-card-index ' + sc + '">CC' + c.index + '</span>' +
+                '<div class="comm-card-title-wrap">' +
+                  '<span class="comm-card-kicker">' + escapeHtml(c.kicker || ('COMM 0' + c.index)) + '</span>' +
+                  '<h3 class="comm-card-title">' + mathHtml(c.name) + '</h3>' +
+                '</div>' +
+              '</div>' +
+              '<div class="comm-card-badges">' +
+                '<span class="badge status-info">' + escapeHtml(c.scope || 'Both') + '</span>' +
+                '<span class="badge ' + sc + '">' + statusLabelCn(c.status) + '</span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="comm-card-metrics">' +
+              '<div class="metric-box">' +
+                '<span class="metric-box-label">当前实测 (Actual)</span>' +
+                '<span class="metric-box-val">' + mathHtml(c.actual_str) + '</span>' +
+              '</div>' +
+              '<div class="metric-box">' +
+                '<span class="metric-box-label">物理边界 (Limit)</span>' +
+                '<span class="metric-box-val">' + mathHtml(c.limit_str) + '</span>' +
+              '</div>' +
+              '<div class="metric-box">' +
+                '<span class="metric-box-label">判据裕度 (Margin)</span>' +
+                '<span class="metric-box-val">' + mathHtml(c.margin_str) + '</span>' +
+              '</div>' +
+            '</div>' +
+            eqBlock +
+            '<div class="constraint-diagnosis">' +
+              '<p class="diag-cause"><span class="diag-cause-label">瓶颈根因:</span>' + mathHtml(c.bottleneck_cause || '') + '</p>' +
+            '</div>' +
+            '<div class="constraint-mitigation">' +
+              '<p class="mitigation-text">' + mathHtml(c.recommendation || '') + '</p>' +
+              (c.ref_doc
+                ? ('<div class="constraint-footer-row"><span class="ref-doc-tag">依据: ' + escapeHtml(c.ref_doc) + '</span></div>')
+                : '') +
+            '</div>' +
+          '</article>'
+        );
+      }
+      commGrid.innerHTML = cardsHtml.join('');
+    }
   }
 
   // =========================================================================
@@ -6405,7 +7188,40 @@
       });
     }
 
-    // 7d. Tab 5 Inference Parallelism Control Bar, Chart Toggle & Strategy Table
+    // 7d. Tab 5 3-Lens Bar, Inference/Training Parallelism, PD/Comm & Tab 3 Bridge
+    var parLensBar = $('par-lens-bar');
+    if (parLensBar) {
+      parLensBar.addEventListener('click', function (ev) {
+        var btn = ev.target.closest('[data-par-lens]');
+        if (!btn) return;
+        var lens = btn.getAttribute('data-par-lens') || 'inference';
+        switchParallelLens(lens);
+      });
+    }
+    var parCommSummary = $('par-comm-wall-summary');
+    if (parCommSummary) {
+      parCommSummary.style.cursor = 'pointer';
+      parCommSummary.addEventListener('click', function () {
+        switchParallelLens('pd_comm');
+      });
+    }
+
+    var parCtrlBar = $('parallel-control-bar');
+    if (parCtrlBar) {
+      parCtrlBar.addEventListener('click', function (ev) {
+        var dpToggle = ev.target.closest('#btn-dp-attn-toggle');
+        if (dpToggle) {
+          toggleDpAttn();
+          return;
+        }
+        var parSchBtn = ev.target.closest('[data-par-scheme]');
+        if (parSchBtn && !parSchBtn.closest('#par-scheme-pills')) {
+          var sch = parSchBtn.getAttribute('data-par-scheme');
+          if (sch) applyParallelStrategy(null, null, sch, null);
+        }
+      });
+    }
+
     var parTpPills = $('par-tp-pills');
     if (parTpPills) {
       parTpPills.addEventListener('click', function (ev) {
@@ -6427,9 +7243,9 @@
     var parSchemePills = $('par-scheme-pills');
     if (parSchemePills) {
       parSchemePills.addEventListener('click', function (ev) {
-        var btn = ev.target.closest('.pill-btn[data-scheme]');
+        var btn = ev.target.closest('[data-scheme], [data-par-scheme]');
         if (!btn) return;
-        var scheme = btn.getAttribute('data-scheme');
+        var scheme = btn.getAttribute('data-scheme') || btn.getAttribute('data-par-scheme');
         if (scheme) applyParallelStrategy(null, null, scheme, null);
       });
     }
@@ -6457,9 +7273,9 @@
     var parChartMode = $('parallel-chart-mode');
     if (parChartMode) {
       parChartMode.addEventListener('click', function (ev) {
-        var btn = ev.target.closest('.seg-btn[data-par-chart]');
+        var btn = ev.target.closest('[data-par-chart], [data-par-mode]');
         if (!btn) return;
-        var mode = btn.getAttribute('data-par-chart') || 'decode';
+        var mode = btn.getAttribute('data-par-chart') || btn.getAttribute('data-par-mode') || 'decode';
         if (state.parallelChartMode === mode) return;
         state.parallelChartMode = mode;
         if (state.lastResult) syncParallelControlBar(state.lastResult);
@@ -6492,6 +7308,18 @@
         var cp = Number(tr.getAttribute('data-par-cp'));
         var scheme = tr.getAttribute('data-par-scheme') || 'ring_splitkv';
         var suMode = tr.getAttribute('data-par-scaleup') || 'auto';
+        var isDpRow = tr.getAttribute('data-par-dp-attn') === '1';
+        if (isDpRow) {
+          state.syncing = true;
+          try {
+            setInputValue('inp-dp-attn', true);
+            if (state.baseCfg) state.baseCfg.dp_attn_enabled = true;
+          } finally {
+            state.syncing = false;
+          }
+          applyParallelStrategy(1, 1, scheme, suMode, '已应用推理并行策略: DP-Attention (TP=1 零通信)');
+          return;
+        }
         if (isFinite(tp) && isFinite(cp)) {
           applyParallelStrategy(
             tp,
@@ -6501,6 +7329,80 @@
             '已应用并行策略: TP=' + tp + ' x CP=' + cp + ' (' + cpSchemeLabel(scheme) + ', ' + scaleUpModeLabel(suMode) + ')'
           );
         }
+      });
+    }
+
+    var trainParBar = $('train-parallel-bar');
+    if (trainParBar) {
+      trainParBar.addEventListener('click', function (ev) {
+        var spBtn = ev.target.closest('#btn-train-sp-toggle');
+        if (spBtn) {
+          var curSp = (state.lastResult && state.lastResult.cfg)
+            ? Boolean(state.lastResult.cfg.train_sp_enabled)
+            : boolVal('inp-train-sp', state.baseCfg ? state.baseCfg.train_sp_enabled : true);
+          applyTrainParallelStrategy(null, null, null, !curSp, !curSp ? '已开启 Megatron SP (1/TP 激活切分)' : '已关闭 Megatron SP');
+          return;
+        }
+        var tpBtn = ev.target.closest('[data-train-tp]');
+        if (tpBtn) {
+          var ttp = Number(tpBtn.getAttribute('data-train-tp'));
+          if (isFinite(ttp)) applyTrainParallelStrategy(ttp, null, null, null);
+          return;
+        }
+        var cpBtn = ev.target.closest('[data-train-cp]');
+        if (cpBtn) {
+          var tcp = Number(cpBtn.getAttribute('data-train-cp'));
+          if (isFinite(tcp)) applyTrainParallelStrategy(null, tcp, null, null);
+          return;
+        }
+        var schBtn = ev.target.closest('[data-train-scheme]');
+        if (schBtn) {
+          var tsch = schBtn.getAttribute('data-train-scheme');
+          if (tsch) applyTrainParallelStrategy(null, null, tsch, null);
+        }
+      });
+    }
+
+    var trainStrategyTable = $('train-strategy-table');
+    if (trainStrategyTable) {
+      trainStrategyTable.addEventListener('click', function (ev) {
+        var tr = ev.target.closest('tr[data-train-row-tp]');
+        if (!tr) return;
+        var tp = Number(tr.getAttribute('data-train-row-tp'));
+        var cp = Number(tr.getAttribute('data-train-row-cp'));
+        var scheme = tr.getAttribute('data-train-row-scheme') || 'zigzag_ring';
+        var spAttr = tr.getAttribute('data-train-row-sp');
+        var spVal = spAttr === null ? null : (spAttr === '1');
+        if (isFinite(tp) && isFinite(cp)) {
+          applyTrainParallelStrategy(
+            tp,
+            cp,
+            scheme,
+            spVal,
+            '已应用训练并行策略: TP=' + tp + ' x CP=' + cp + ' (' + trainCpSchemeLabel(scheme) + ')'
+          );
+        }
+      });
+    }
+
+    var pdPanel = $('pd-disagg-panel');
+    if (pdPanel) {
+      pdPanel.addEventListener('click', function (ev) {
+        var pdToggle = ev.target.closest('#btn-pd-disagg-toggle');
+        if (pdToggle) {
+          togglePdDisagg();
+        }
+      });
+    }
+
+    var bwdBridge = $('bwd-parallel-bridge');
+    if (bwdBridge) {
+      bwdBridge.addEventListener('click', function (ev) {
+        var jumpBtn = ev.target.closest('[data-jump-par-lens]');
+        if (!jumpBtn) return;
+        var targetLens = jumpBtn.getAttribute('data-jump-par-lens') || 'training';
+        switchTab('tab-parallel');
+        switchParallelLens(targetLens);
       });
     }
 
@@ -6651,6 +7553,7 @@
     loadArchPreset: loadArchPreset,
     selectHardware: selectHardware,
     switchTab: switchTab,
+    switchParallelLens: switchParallelLens,
     openConstraintModal: openConstraintModal,
     closeConstraintModal: closeConstraintModal,
     hydrateExternalConfig: hydrateExternalConfig,

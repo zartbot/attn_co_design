@@ -981,6 +981,73 @@ select {
   background: var(--bg-surface);
 }
 
+/* Collapsible Nested Parameter Group (e.g. Training / PD / Scale-Out inside Group 05) */
+.sub-param-group {
+  margin-top: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.sub-param-group[open] {
+  border-color: var(--accent-border);
+}
+
+.sub-param-group > summary,
+.sub-param-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.sub-param-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.sub-param-group > summary:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+
+.sub-param-group[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--accent);
+}
+
+.sub-param-group[open] > summary .group-chevron {
+  transform: rotate(45deg);
+}
+
+.sub-param-title {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.sub-param-body {
+  padding: 10px 10px 11px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.sub-param-body .toggle-item {
+  background: var(--bg-subtle);
+}
+
 /* MFlashKV SSD Residency Breakdown Card (Group 05) */
 .ssd-residency-card {
   margin-top: 2px;
@@ -2547,6 +2614,74 @@ select {
   color: var(--text-secondary);
 }
 
+/* Tab 3 -> Tab 5 Training Parallelism Bridge Strip */
+.bwd-parallel-bridge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 4px solid var(--chart-c3);
+  box-shadow: var(--shadow-xs);
+  font-size: 0.84rem;
+  color: var(--text-primary);
+}
+
+.bwd-parallel-bridge:empty {
+  display: none;
+}
+
+.bwd-bridge-main {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.bwd-bridge-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--chart-c3);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.bwd-bridge-text {
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.bwd-bridge-text strong {
+  color: var(--text-primary);
+}
+
+.bwd-bridge-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bwd-bridge-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 /* Diagnostics Grid (Tab 4) */
 .diagnostics-grid {
   display: grid;
@@ -3047,6 +3182,605 @@ select {
 }
 
 /* ==========================================================================
+   Tab 5 3-Lens Workbench: Training Parallelism, PD Disagg & 6 Comm Walls
+   ========================================================================== */
+.par-lens-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+.par-lens-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.par-lens-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.par-lens-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.par-lens-btn:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.par-lens-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.28);
+}
+
+.par-comm-wall-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.par-lens-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.par-lens-pane.hidden {
+  display: none !important;
+}
+
+/* Unified Parallel Pill Toggle Buttons (#btn-dp-attn-toggle, #btn-train-sp-toggle, etc.) */
+.par-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.77rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.par-pill-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.par-pill-btn:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.par-pill-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.verdict-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 11px 15px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+  color: var(--text-primary);
+}
+
+.verdict-banner:empty {
+  display: none;
+}
+
+.verdict-banner.status-pass {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-left-color: var(--color-pass);
+}
+
+.verdict-banner.status-warn {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-left-color: var(--color-warn);
+}
+
+.verdict-banner.status-fail {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-left-color: var(--color-fail);
+}
+
+/* 3-Column Training Fabric Comparison Grid (Scale-Up / Scale-Out RDMA / PCIe-Only) */
+.train-fabric-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+.train-fabric-grid .parallel-compare-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-top: 3.5px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 14px 15px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.train-fabric-grid .train-card-scaleup,
+#train-card-scaleup {
+  border-top-color: var(--accent-cyan);
+}
+
+.train-fabric-grid .train-card-scaleout,
+#train-card-scaleout {
+  border-top-color: var(--chart-c3);
+}
+
+.train-fabric-grid .train-card-pcie,
+#train-card-pcie {
+  border-top-color: var(--color-warn);
+}
+
+.train-fabric-grid .parallel-compare-card.is-active-link {
+  border-right-color: var(--accent-border);
+  border-bottom-color: var(--accent-border);
+  border-left-color: var(--accent-border);
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-xs);
+}
+
+/* PD Disaggregation KV-Transfer Panel (Lens 3) */
+.pd-disagg-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-top: 3.5px solid var(--accent-cyan);
+  border-radius: var(--radius-lg);
+  padding: 15px 17px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pd-panel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pd-panel-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pd-panel-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-cyan);
+}
+
+.pd-panel-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.pd-panel-sub {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.pd-panel-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pd-hero-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pd-metric-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pd-metric-card.status-pass {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-left-color: var(--color-pass);
+}
+
+.pd-metric-card.status-warn {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-left-color: var(--color-warn);
+}
+
+.pd-metric-card.status-fail {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-left-color: var(--color-fail);
+}
+
+.pd-metric-card.status-info {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-left-color: var(--accent);
+}
+
+.pd-metric-label {
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.pd-metric-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+  word-break: break-word;
+}
+
+.pd-metric-sub {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.pd-subgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pd-detail-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pd-detail-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.pd-detail-text {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.pd-note-strip {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+/* 6 Communication Constraints Grid & Cards (Matching .constraint-card Polish) */
+.comm-constraints-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.comm-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-top: 3.5px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 15px 17px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.comm-card:hover {
+  border-right-color: var(--border-strong);
+  border-bottom-color: var(--border-strong);
+  border-left-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.comm-card.status-pass {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-top-color: var(--color-pass);
+}
+
+.comm-card.status-warn {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-top-color: var(--color-warn);
+}
+
+.comm-card.status-fail {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-top-color: var(--color-fail);
+}
+
+.comm-card.status-info {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  border-top-color: var(--color-info);
+}
+
+.comm-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.comm-card-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.comm-card-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 25px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 800;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.comm-card-index.status-pass {
+  color: var(--color-pass);
+  background: var(--bg-pass);
+  border-color: var(--border-pass);
+}
+
+.comm-card-index.status-warn {
+  color: var(--color-warn);
+  background: var(--bg-warn);
+  border-color: var(--border-warn);
+}
+
+.comm-card-index.status-fail {
+  color: var(--color-fail);
+  background: var(--bg-fail);
+  border-color: var(--border-fail);
+}
+
+.comm-card-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.comm-card-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.comm-card-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.comm-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.comm-card-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.comm-metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.comm-metric-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.comm-metric-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.comm-card-eq {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.comm-card-eq-live {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.comm-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.8rem;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+
+.comm-card-cause {
+  margin: 0;
+}
+
+.comm-card-cause strong {
+  color: var(--text-primary);
+}
+
+.comm-card-rec {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.comm-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
    Large Constraint Deep-Dive Modal Inspector (#constraint-detail-modal)
    ========================================================================== */
 .modal-backdrop {
@@ -3451,6 +4185,16 @@ th math,
   }
 }
 
+@media (max-width: 1280px) {
+  .train-fabric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pd-hero-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1180px) {
   :root {
     --sidebar-width: 328px;
@@ -3463,7 +4207,8 @@ th math,
 
 @media (max-width: 1100px) {
   .constraints-grid,
-  .constraints-grid.view-expanded {
+  .constraints-grid.view-expanded,
+  .comm-constraints-grid {
     grid-template-columns: 1fr;
   }
 
@@ -3478,8 +4223,14 @@ th math,
     flex-direction: column;
   }
 
-  .parallel-compare-grid {
+  .parallel-compare-grid,
+  .train-fabric-grid,
+  .pd-subgrid {
     grid-template-columns: 1fr;
+  }
+
+  .par-comm-wall-summary {
+    margin-left: 0;
   }
 }
 
@@ -3547,7 +4298,9 @@ th math,
 
   .constraint-metrics-2col,
   .modal-hero-metrics,
-  .ab-header-bar {
+  .ab-header-bar,
+  .pd-hero-grid,
+  .comm-card-metrics {
     grid-template-columns: 1fr;
   }
 
@@ -3632,6 +4385,9 @@ th math,
   .panel-card,
   .kpi-card,
   .constraint-card,
+  .comm-card,
+  .pd-disagg-panel,
+  .bwd-parallel-bridge,
   .hw-cap-tile,
   .par-constraint-row,
   .formula-strip {

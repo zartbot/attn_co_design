@@ -2189,6 +2189,452 @@
   });
   assert(w8bOk, 'Wave 8B: strict KaTeX (strict: true, throwOnError: true) passes all 23 edge-case C1..C7 formulas' + (w8bErr ? (' -> ' + w8bErr) : ''));
 
+  // -------------------------------------------------------------------------
+  // 20. Multi-Phase x Multi-Precision SFU (C4) & Combine exp2 Regressions
+  // -------------------------------------------------------------------------
+  var SFU_GB300 = hw('gb300_nvl72');
+  var SFU_VERA = hw('vera_rubin_nvl72');
+  var SFU_5090 = hw('rtx_5090');
+
+  // 20.1 RTX 5090 r_hw calibration (eff/raw ratio ~0.51x, aligned with RTX 4090 / PRO Blackwell)
+  var rtx5090EffRaw = (SFU_5090.bf16_tflops / SFU_5090.r_hw_bf16) / SFU_5090.sfu_texps;
+  assert(
+    SFU_5090.r_hw_bf16 === 256 && SFU_5090.r_hw_fp8 === 512 && SFU_5090.r_hw_fp4 === 1024 &&
+    rtx5090EffRaw >= 0.45 && rtx5090EffRaw <= 0.56,
+    'C4 SFU: RTX 5090 r_hw calibrated to 256/512/1024 (eff/raw=' + rtx5090EffRaw.toFixed(2) + 'x)'
+  );
+
+  // 20.2 MSA v1 on GB300 (BF16 default) exposes legacy BF16 narrow-head trap + KV-Outer Combine exp2 + NVFP4 35.3% FAIL
+  var rMsa1Gb300 = Engine.computeAll(arch('msa_v1'), SFU_GB300);
+  var c4Msa1Gb300 = rMsa1Gb300.constraints_check[3];
+  var bdMsa1Gb300 = c4Msa1Gb300.sfu_breakdown;
+  assert(
+    c4Msa1Gb300.status === 'warn' &&
+    bdMsa1Gb300.legacy_bf16_trap === true &&
+    bdMsa1Gb300.worst_active_phase === 'prefill' &&
+    Math.abs(bdMsa1Gb300.phases.prefill.exp_mult - (1.0 + 1.0 / 128.0)) < 1e-6 &&
+    bdMsa1Gb300.low_prec_worst_prec === 'FP4' &&
+    Math.abs(bdMsa1Gb300.low_prec_worst_eta - (512.0 / (1.0 + 1.0 / 128.0)) / 1440.0) < 1e-4 &&
+    c4Msa1Gb300.util_pct > 200.0 &&
+    c4Msa1Gb300.direction_label.indexOf('85%') >= 0 &&
+    c4Msa1Gb300.hw_mitigation[2].indexOf('NVFP4') >= 0 &&
+    c4Msa1Gb300.hw_mitigation[2].indexOf('720') >= 0,
+    'C4 SFU: MSA v1 @ GB300 flags BF16 narrow-head trap (WARN), NVFP4 35.3% FAIL, KV-Outer 1+1/128 exp2, unclamped coverage, and NVFP4 720 2-CTA mitigation'
+  );
+
+  // 20.3 MSA v1 on H800: default BF16 warns FP8 49.6%; FP8 active fails; KL teacher backward fails even in BF16 (256/512=50%)
+  var rMsa1H800 = Engine.computeAll(arch('msa_v1'), H800);
+  var rMsa1H800Fp8 = Engine.computeAll(arch('msa_v1', { fwd_prec: 'FP8', kv_prec: 'FP8' }), H800);
+  var rMsa1H800Kl = Engine.computeAll(arch('msa_v1', { kl_bwd_enabled: true }), H800);
+  assert(
+    rMsa1H800.constraints_check[3].status === 'warn' &&
+    rMsa1H800.constraints_check[3].sfu_breakdown.low_prec_worst_prec === 'FP8' &&
+    rMsa1H800Fp8.constraints_check[3].status === 'fail' &&
+    rMsa1H800Fp8.constraints_check[3].sfu_breakdown.worst_active_eta < 0.50 &&
+    rMsa1H800Kl.constraints_check[3].status === 'fail' &&
+    rMsa1H800Kl.constraints_check[3].sfu_breakdown.worst_active_phase === 'kl_bwd' &&
+    Math.abs(rMsa1H800Kl.constraints_check[3].sfu_breakdown.worst_active_eta - 0.50) < 1e-6,
+    'C4 SFU: MSA v1 @ H800 catches BF16->FP8 trap (WARN), active FP8 (FAIL 49.6%), and KL teacher bwd without PV (FAIL 50.0%)'
+  );
+
+  // 20.4 KV-Outer B_k=1 halves effective Prefill rho_SFU (e_exp = 1 + 1/1 = 2.0)
+  var rMsa1Bk1 = Engine.computeAll(arch('msa_v1', { B_k: 1, k: 4096, traversal: 'KV-Outer' }), H800);
+  assertClose(rMsa1Bk1.fwd_prefill.combine_exp_mult, 2.0, 1e-6, 'C4 SFU: KV-Outer B_k=1 has exact e_exp = 2.0');
+  assertClose(rMsa1Bk1.fwd_prefill.flops_per_exp, 256.0, 1e-6, 'C4 SFU: KV-Outer B_k=1 halves rho_pre to 256 FLOPs/exp');
+  assert(rMsa1Bk1.constraints_check[3].status === 'fail', 'C4 SFU: MSA v1 KV-Outer B_k=1 @ H800 BF16 fails (256/512 = 50%)');
+
+  // 20.5 MLA V3 multi-phase SFU: Decode absorbed (2176, 100%) vs Prefill non-absorbed (640/1024 = 62.5% WARN!)
+  var rMlaH800 = Engine.computeAll(arch('mla_v3'), H800);
+  var rMlaVera = Engine.computeAll(arch('mla_v3'), SFU_VERA);
+  var rMlaGb300 = Engine.computeAll(arch('mla_v3'), SFU_GB300);
+  assert(
+    rMlaH800.constraints_check[3].status === 'warn' &&
+    rMlaH800.constraints_check[3].sfu_breakdown.worst_active_phase === 'prefill' &&
+    Math.abs(rMlaH800.constraints_check[3].sfu_breakdown.phases.prefill.eta - 0.625) < 1e-6 &&
+    Math.abs(rMlaH800.constraints_check[3].sfu_breakdown.phases.decode.eta - 1.0) < 1e-6 &&
+    rMlaVera.constraints_check[3].status === 'warn' &&
+    rMlaGb300.constraints_check[3].status === 'pass' &&
+    rMlaGb300.constraints_check[3].sfu_breakdown.fp8_to_fp4_risk === true,
+    'C4 SFU: MLA V3 surfaces non-absorbed Prefill 62.5% WARN on H800/Vera Rubin and passes GB300 FP8 with NVFP4 advisory'
+  );
+
+  // 20.6 DSA V3.2 absorbed (PASS 2176) vs unabsorbed (WARN 62.5%) + ReLU indexer zero-exp note
+  var rDsaH800Abs = Engine.computeAll(arch('dsa_v32'), H800);
+  var rDsaH800NoAbs = Engine.computeAll(arch('dsa_v32', { mla_absorbed: false }), H800);
+  assert(
+    rDsaH800Abs.constraints_check[3].status === 'pass' &&
+    rDsaH800Abs.constraints_check[3].sfu_breakdown.indexer_sfu.has_indexer === true &&
+    rDsaH800Abs.constraints_check[3].sfu_breakdown.indexer_sfu.uses_exp === false &&
+    rDsaH800NoAbs.constraints_check[3].status === 'warn' &&
+    rDsaH800NoAbs.constraints_check[3].sfu_breakdown.worst_active_phase === 'prefill',
+    'C4 SFU: DSA V3.2 absorbed passes (2176) with exp-free ReLU indexer, unabsorbed warns Prefill 62.5%'
+  );
+
+  // 20.7 GQA-8 & SWA Hybrid FP8 on H800 actually hit Prefill SFU bottleneck (FAIL 50%, BN=SFU)
+  var rGqaH800Sfu = Engine.computeAll(arch('gqa_8'), H800);
+  var rSwaH800Sfu = Engine.computeAll(arch('swa_hybrid'), H800);
+  assert(
+    rGqaH800Sfu.constraints_check[3].status === 'fail' &&
+    rGqaH800Sfu.constraints_check[3].sfu_breakdown.phases.prefill.is_actual_bottleneck === true &&
+    rGqaH800Sfu.constraints_check[3].sfu_breakdown.phases.decode.is_actual_bottleneck === false &&
+    rSwaH800Sfu.constraints_check[3].status === 'fail' &&
+    rSwaH800Sfu.constraints_check[3].sfu_breakdown.phases.prefill.is_actual_bottleneck === true,
+    'C4 SFU: GQA-8 & SWA Hybrid FP8 @ H800 FAIL (50%) and distinguish Prefill SFU-Bound vs Decode BW-masked'
+  );
+
+  // 20.8 MSA2 (PASS 87.5% H800, PASS 100% GB300 FP8 w/ NVFP4 62.2% advisory, Split-KV CP=8 exp mult) + V4 CSA/CSA2 (2048 immune even on Vera Rubin NVFP4)
+  var rMsa2Gb300Cp8 = Engine.computeAll(arch('msa2', { cp_size: 8, cp_scheme: 'ring' }), SFU_GB300);
+  var rCsa2Vera = Engine.computeAll(arch('csa2'), SFU_VERA);
+  assert(
+    rMsa2Gb300Cp8.constraints_check[3].status === 'pass' &&
+    rMsa2Gb300Cp8.fwd_decode.split_kv_exp_mult > 1.0 &&
+    rMsa2Gb300Cp8.constraints_check[3].sfu_breakdown.fp8_to_fp4_risk === true &&
+    rCsa2Vera.constraints_check[3].status === 'pass' &&
+    rCsa2Vera.constraints_check[3].sfu_breakdown.low_prec_risk === false &&
+    rCsa2Vera.constraints_check[3].sfu_breakdown.precision_matrix.every(function (p) { return p.status === 'pass'; }),
+    'C4 SFU: MSA2 Split-KV CP=8 tracks combine exp2 & NVFP4 risk; CSA2 (2048) immune across BF16/FP8/NVFP4 on Vera Rubin'
+  );
+
+  // 20.9 Strict KaTeX check on ALL new C4 live formulas across all 10 archs x 4 key GPUs + edge cases
+  var sfuTexOk = true, sfuTexErr = '';
+  var sfuTestGpus = [H800, B200, SFU_GB300, SFU_VERA];
+  var sfuExtraRes = [rMsa1H800Fp8, rMsa1H800Kl, rMsa1Bk1, rDsaH800NoAbs, rMsa2Gb300Cp8];
+  PRESETS.ARCH_PRESETS.filter(function (a) { return !a.is_custom; }).forEach(function (a) {
+    sfuTestGpus.forEach(function (g) {
+      sfuExtraRes.push(Engine.computeAll(a.config, g));
+    });
+  });
+  sfuExtraRes.forEach(function (resObj, idx) {
+    var c4 = resObj.constraints_check[3];
+    [c4.formula_latex, c4.formula_live_latex].forEach(function (tex) {
+      if (forbiddenRe.test(tex) || tex.indexOf('NaN') >= 0 || tex.indexOf('Infinity') >= 0) {
+        sfuTexOk = false;
+        if (!sfuTexErr) sfuTexErr = 'case ' + idx + ' invalid token in ' + tex;
+      }
+      try {
+        katexLib.renderToString(tex, { displayMode: false, throwOnError: true, strict: true });
+      } catch (err) {
+        sfuTexOk = false;
+        if (!sfuTexErr) sfuTexErr = 'case ' + idx + ' ' + err.message;
+      }
+    });
+  });
+  assert(sfuTexOk, 'C4 SFU: strict KaTeX (strict: true, throwOnError: true) passes all 45 multi-phase/multi-precision C4 formulas' + (sfuTexErr ? (' -> ' + sfuTexErr) : ''));
+
+  // -------------------------------------------------------------------------
+  // 21. Training & Inference Communication Constraints, Parallelism & PD Disagg
+  // -------------------------------------------------------------------------
+  var COMM_GB300 = hw('gb300_nvl72');
+  var COMM_VERA = hw('vera_rubin_nvl72');
+  var COMM_PRO6000 = hw('rtx_pro_6000_bw');
+
+  // 21.1 All 24 HARDWARE_PRESETS carry valid Scale-Up domain & Scale-Out RDMA metadata
+  var hwCommMetaOk = true;
+  var hwCommMetaErr = '';
+  PRESETS.HARDWARE_PRESETS.forEach(function (p) {
+    var dom = p.scale_up_domain_size;
+    var expectedDom = (p.id.indexOf('nvl72') >= 0) ? 72 : (p.has_nvlink ? 8 : 1);
+    if (dom !== expectedDom) {
+      hwCommMetaOk = false;
+      if (!hwCommMetaErr) hwCommMetaErr = p.id + ' domain=' + dom + ' expected ' + expectedDom;
+    }
+    if (!(typeof p.scale_out_gbs === 'number' && isFinite(p.scale_out_gbs) && p.scale_out_gbs > 0) ||
+        !(typeof p.scale_out_lat_us === 'number' && isFinite(p.scale_out_lat_us) && p.scale_out_lat_us > 0) ||
+        !(typeof p.scale_out_proto === 'string' && p.scale_out_proto.length > 0) ||
+        forbiddenRe.test(p.scale_out_proto)) {
+      hwCommMetaOk = false;
+      if (!hwCommMetaErr) hwCommMetaErr = p.id + ' invalid scale_out metadata';
+    }
+  });
+  assert(hwCommMetaOk, 'Sec 21.1: All 24 HARDWARE_PRESETS carry valid scale_up_domain_size (72/8/1), scale_out_gbs, scale_out_lat_us & scale_out_proto' + (hwCommMetaErr ? (' -> ' + hwCommMetaErr) : ''));
+
+  // 21.2 normalizeConfig({}) returns exactly 74 canonical keys & constraints_check stays length 7
+  var normEmpty = Engine.normalizeConfig({});
+  var normKeysCount = Object.keys(normEmpty).length;
+  var new9Keys = [
+    'workload_mode', 'train_tp_size', 'train_cp_size', 'train_cp_scheme',
+    'train_usp_ulysses', 'train_sp_enabled', 'dp_attn_enabled', 'pd_disagg_enabled', 'scale_out_bw_gbs'
+  ];
+  var hasAll9 = new9Keys.every(function (k) { return Object.prototype.hasOwnProperty.call(normEmpty, k); });
+  assert(normKeysCount === 74 && hasAll9, 'Sec 21.2: normalizeConfig({}) returns exactly 74 canonical keys (65 legacy + 9 new, got ' + normKeysCount + ')');
+  assert(rMsa2.constraints_check.length === 7 && rMha.constraints_check.length === 7, 'Sec 21.2: constraints_check.length === 7 remains untouched');
+
+  // 21.3 Training Parallelism: MHA-64 (128K P=8 Ulysses vs ZigZag; 1M CP=64 Ring RDMA vs USP 8x8)
+  var rTrMhaUly8 = Engine.computeAll(arch('mha_64', { N: 131072, train_cp_size: 8, train_cp_scheme: 'ulysses', workload_mode: 'training' }), H800);
+  var rTrMhaZz8 = Engine.computeAll(arch('mha_64', { N: 131072, train_cp_size: 8, train_cp_scheme: 'zigzag_ring', workload_mode: 'training' }), H800);
+  assert(
+    rTrMhaUly8.training_parallel.active.kv_dup_ulysses === 1 &&
+    rTrMhaUly8.training_parallel.active.cp_comm_bytes_layer < rTrMhaZz8.training_parallel.active.cp_comm_bytes_layer,
+    'Sec 21.3a: mha_64 128K CP=8 Ulysses has dup=1x and smaller comm volume than ZigZag Ring'
+  );
+  assertClose(rTrMhaUly8.training_parallel.active.cp_comm_bytes_layer / 1e6, 1879.048, 2e-3, 'Sec 21.3a: mha_64 128K CP=8 Ulysses comm (1879.0 MB)');
+  assertClose(rTrMhaZz8.training_parallel.active.cp_comm_bytes_layer / 1e6, 11274.289, 2e-3, 'Sec 21.3a: mha_64 128K CP=8 ZigZag Ring comm (11274.3 MB)');
+
+  var rTrMhaZz64 = Engine.computeAll(arch('mha_64', { N: 1048576, train_cp_size: 64, train_cp_scheme: 'zigzag_ring', workload_mode: 'training' }), H800);
+  var rTrMhaRing64 = Engine.computeAll(arch('mha_64', { N: 1048576, train_cp_size: 64, train_cp_scheme: 'ring', workload_mode: 'training' }), H800);
+  var rTrMhaUsp64 = Engine.computeAll(arch('mha_64', { N: 1048576, train_cp_size: 64, train_cp_scheme: 'usp', train_usp_ulysses: 8, workload_mode: 'training' }), H800);
+  assert(
+    rTrMhaZz64.training_parallel.crosses_scale_up_domain === true &&
+    rTrMhaZz64.training_parallel.active.r_hide_fwd < 1.0 &&
+    rTrMhaRing64.training_parallel.active.causal_load_imbalance_x > 1.5 &&
+    rTrMhaRing64.training_parallel.active.train_net_speedup < 40.0,
+    'Sec 21.3b: mha_64 1M CP=64 H800 crosses Scale-Up domain; pure ZigZag Ring RDMA is fwd comm-bound (R_fwd<1) and naive Ring suffers causal imbalance'
+  );
+  assert(
+    rTrMhaUsp64.training_parallel.usp_u === 8 &&
+    rTrMhaUsp64.training_parallel.usp_r === 8 &&
+    rTrMhaUsp64.training_parallel.active.usp_breakdown &&
+    rTrMhaUsp64.training_parallel.active.usp_breakdown.inter_ring_kv_scale === 0.125 &&
+    rTrMhaUsp64.training_parallel.active.r_hide_fwd > 5.0 &&
+    rTrMhaUsp64.training_parallel.active.train_net_speedup > rTrMhaZz64.training_parallel.active.train_net_speedup &&
+    rTrMhaUsp64.training_parallel.active.train_net_speedup > 60.0 &&
+    rTrMhaUsp64.training_parallel.active.feasible_status === 'pass',
+    'Sec 21.3b: mha_64 1M USP 8u x 8r cuts inter-node Ring 8x and recovers >60x net speedup (PASS)'
+  );
+
+  // 21.4 Training Parallelism: GQA-8 (TP=8+SP vs ZigZag Ring) & SWA Hybrid bounded halo hops
+  var rTrGqaTp8 = Engine.computeAll(arch('gqa_8', { N: 131072, train_tp_size: 8, train_sp_enabled: true, workload_mode: 'training' }), H800);
+  var rTrGqaZz8 = Engine.computeAll(arch('gqa_8', { N: 131072, train_cp_size: 8, train_cp_scheme: 'zigzag_ring', workload_mode: 'training' }), H800);
+  var rTrSwaZz8 = Engine.computeAll(arch('swa_hybrid', { N: 131072, train_cp_size: 8, train_cp_scheme: 'zigzag_ring', workload_mode: 'training' }), H800);
+  assert(
+    rTrGqaTp8.training_parallel.active.kv_dup_main === 1 &&
+    rTrGqaTp8.training_parallel.active.sp_enabled === true &&
+    rTrGqaZz8.training_parallel.active.cp_comm_bytes_layer < rTrGqaTp8.training_parallel.active.tp_comm_bytes_layer &&
+    rTrGqaZz8.training_parallel.active.r_hide_bwd > 10.0,
+    'Sec 21.4a: gqa_8 128K TP=8+SP preserves 1x KV dup while ZigZag Ring CP=8 hides backward cleanly with lower per-layer comm'
+  );
+  assertClose(rTrGqaTp8.training_parallel.active.tp_comm_bytes_layer / 1e6, 7516.193, 2e-3, 'Sec 21.4a: gqa_8 128K TP=8+SP Attn F+B comm (7516.2 MB)');
+  assertClose(rTrGqaZz8.training_parallel.active.cp_comm_bytes_layer / 1e6, 1409.286, 2e-3, 'Sec 21.4a: gqa_8 128K ZigZag Ring CP=8 comm (1409.3 MB)');
+  assert(
+    rTrSwaZz8.training_parallel.active.swa_halo_hops === 1 &&
+    rTrSwaZz8.training_parallel.active.cp_comm_bytes_layer < rTrGqaZz8.training_parallel.active.cp_comm_bytes_layer * 0.35,
+    'Sec 21.4b: swa_hybrid 128K CP=8 bounds SWA halo to 1 hop and cuts CP comm >65% vs gqa_8'
+  );
+
+  // 21.5 Training & Inference Parallelism: MLA V3 Latent Ring vs Ulysses (anti-Ulysses) + DP-Attention
+  var rTrMlaZz8 = Engine.computeAll(arch('mla_v3', { N: 131072, train_cp_size: 8, train_cp_scheme: 'zigzag_ring', workload_mode: 'training' }), H800);
+  var rTrMlaUly8 = Engine.computeAll(arch('mla_v3', { N: 131072, train_cp_size: 8, train_cp_scheme: 'ulysses', workload_mode: 'training' }), H800);
+  assertClose(rTrMlaZz8.training_parallel.active.cp_comm_bytes_layer / 1e6, 396.362, 2e-3, 'Sec 21.5a: mla_v3 128K Latent ZigZag Ring CP=8 comm (396.4 MB)');
+  assertClose(rTrMlaUly8.training_parallel.active.cp_comm_bytes_layer / 1e6, 4697.620, 2e-3, 'Sec 21.5a: mla_v3 128K Ulysses CP=8 comm (4697.6 MB)');
+  assert(
+    rTrMlaUly8.training_parallel.active.kv_dup_ulysses === 8 &&
+    rTrMlaZz8.training_parallel.active.cp_comm_bytes_layer * 10 < rTrMlaUly8.training_parallel.active.cp_comm_bytes_layer,
+    'Sec 21.5a: mla_v3 Latent Ring is >10x smaller than Ulysses (kv_dup_ulysses=8x, anti-Ulysses)'
+  );
+  var rMlaDpAttn = Engine.computeAll(arch('mla_v3', { dp_attn_enabled: true }), H800);
+  var mlaDpRow = rMlaDpAttn.inference_parallel.strategy_matrix.find(function (row) { return row.id === 'dp_attn'; });
+  assert(
+    rMlaDpAttn.inference_parallel.dp_attn_enabled === true &&
+    Boolean(mlaDpRow) &&
+    mlaDpRow.active.dec_tp_comm_us === 0 &&
+    mlaDpRow.active.dec_comm_layer_us === 0 &&
+    mlaDpRow.active.pre_comm_layer_ms === 0 &&
+    mlaDpRow.active.kv_dup_main === 1,
+    'Sec 21.5b: mla_v3 DP-Attention exposes dp_attn strategy row with 0 Attention TP comm & 1.0x KV'
+  );
+
+  // 21.6 Training Parallelism: MSA2 MagiSparse CP, CP=64 3-stage dedup, TopK-Union <100K saturation & KL Bwd prefetch
+  var rTrMsa2Sp8 = Engine.computeAll(arch('msa2', { N: 131072, train_cp_size: 8, train_cp_scheme: 'sparse_dispatch', workload_mode: 'training' }), H800);
+  var rTrMsa2Zz8 = Engine.computeAll(arch('msa2', { N: 131072, train_cp_size: 8, train_cp_scheme: 'zigzag_ring', workload_mode: 'training' }), H800);
+  var rTrMsa2Uly8 = Engine.computeAll(arch('msa2', { N: 131072, train_cp_size: 8, train_cp_scheme: 'ulysses', workload_mode: 'training' }), H800);
+  assert(
+    rTrMsa2Sp8.training_parallel.active.cp_comm_bytes_layer < rTrMsa2Zz8.training_parallel.active.cp_comm_bytes_layer &&
+    rTrMsa2Zz8.training_parallel.active.cp_comm_bytes_layer < rTrMsa2Uly8.training_parallel.active.cp_comm_bytes_layer &&
+    rTrMsa2Uly8.training_parallel.active.kv_dup_ulysses === 8,
+    'Sec 21.6a: msa2 128K CP=8 ordering sparse_dispatch < ZigZag Ring < Ulysses (kv_dup_ulysses=8x)'
+  );
+
+  var rTrMsa2Zz64 = Engine.computeAll(arch('msa2', { N: 1048576, train_cp_size: 64, train_cp_scheme: 'zigzag_ring', workload_mode: 'training' }), H800);
+  var rTrMsa2Sp64 = Engine.computeAll(arch('msa2', { N: 1048576, train_cp_size: 64, train_cp_scheme: 'sparse_dispatch', workload_mode: 'training' }), H800);
+  assert(
+    rTrMsa2Zz64.training_parallel.crosses_scale_up_domain === true &&
+    rTrMsa2Zz64.training_parallel.active.r_hide_bwd < 1.0 &&
+    rTrMsa2Sp64.training_parallel.crosses_scale_up_domain === true &&
+    rTrMsa2Sp64.training_parallel.active.magisparse_detail &&
+    rTrMsa2Sp64.training_parallel.active.magisparse_detail.hier_active === true &&
+    rTrMsa2Sp64.training_parallel.active.magisparse_detail.idx_clipped === true &&
+    rTrMsa2Sp64.training_parallel.active.magisparse_detail.cross_branch_overlap === true &&
+    Math.abs(rTrMsa2Sp64.training_parallel.active.f_sparse_eff - 0.147) < 1e-4 &&
+    rTrMsa2Sp64.training_parallel.active.r_hide_bwd > 1.0 &&
+    rTrMsa2Sp64.training_parallel.active.r_hide_fwd > 1.0,
+    'Sec 21.6b: msa2 1M CP=64 H800 domain spill collapses ZigZag R_bwd<1 while MagiSparse 3-stage dedup (f_eff=0.147) restores R_hide_bwd>1'
+  );
+
+  var rTrMsa2Tu64k = Engine.computeAll(arch('msa2', { N: 65536, train_cp_size: 8, train_cp_scheme: 'topk_union', workload_mode: 'training' }), H800);
+  var rTrMsa2Tu512k = Engine.computeAll(arch('msa2', { N: 524288, train_cp_size: 8, train_cp_scheme: 'topk_union', workload_mode: 'training' }), H800);
+  assert(
+    rTrMsa2Tu64k.training_parallel.active.topk_union_saturated === true &&
+    rTrMsa2Tu64k.training_parallel.active.f_sparse_eff >= 0.95 &&
+    rTrMsa2Tu512k.training_parallel.active.topk_union_saturated === false &&
+    rTrMsa2Tu512k.training_parallel.active.f_sparse_eff <= 0.25,
+    'Sec 21.6c: msa2 topk_union triggers saturation guard at 64K (<100K) and drops to ~0.204 at 512K'
+  );
+
+  var rTrMsa2Sp64Kl = Engine.computeAll(arch('msa2', { N: 1048576, train_cp_size: 64, train_cp_scheme: 'sparse_dispatch', kl_bwd_enabled: true, workload_mode: 'training' }), H800);
+  assert(
+    rTrMsa2Sp64.training_parallel.active.magisparse_detail.kl_bwd_prefetch_overlap === false &&
+    rTrMsa2Sp64Kl.training_parallel.active.magisparse_detail.kl_bwd_prefetch_overlap === true,
+    'Sec 21.6d: msa2 kl_bwd_enabled=true activates KL backward prefetch overlap flag in magisparse_detail'
+  );
+
+  // 21.7 GB300 NVL72 (domain=72) keeps CP=64 intra-domain vs H800 (domain=8) domain spill
+  var rTrMsa2Gb64 = Engine.computeAll(arch('msa2', { N: 1048576, train_cp_size: 64, train_cp_scheme: 'sparse_dispatch', workload_mode: 'training' }), COMM_GB300);
+  assert(
+    COMM_GB300.scale_up_domain_size === 72 &&
+    rTrMsa2Gb64.training_parallel.scale_up_domain_size === 72 &&
+    rTrMsa2Gb64.training_parallel.crosses_scale_up_domain === false &&
+    rTrMsa2Gb64.training_parallel.active_crosses_scale_up_domain === false &&
+    H800.scale_up_domain_size === 8 &&
+    rTrMsa2Sp64.training_parallel.crosses_scale_up_domain === true,
+    'Sec 21.7: gb300_nvl72 (domain=72) keeps CP=64 intra-domain whereas H800 (domain=8) spills to Scale-Out RDMA'
+  );
+
+  // 21.8 PD Disaggregation (1M H800 IB400G), MSA2 App. A Eq. 28 Prefix-Cache BW law & opt-in C7 hook
+  var rPdV4Csa = Engine.computeAll(arch('v4_csa'), H800);
+  assertClose(rMha.pd_disagg.kv_transfer_gib_per_req, 1920.0, 1e-4, 'Sec 21.8a: PD 1M mha_64 KV transfer (1920 GiB)');
+  assertClose(rGqa.pd_disagg.kv_transfer_gib_per_req, 136.0, 1e-4, 'Sec 21.8a: PD 1M gqa_8 KV transfer (136 GiB)');
+  assertClose(rMlaFp8.pd_disagg.kv_transfer_gib_per_req, 34.3125, 1e-4, 'Sec 21.8a: PD 1M mla_v3 KV transfer (34.31 GiB)');
+  assertClose(rMsa2.pd_disagg.kv_transfer_gib_per_req, 18.1953125, 1e-4, 'Sec 21.8a: PD 1M msa2 KV transfer (18.20 GiB)');
+  assertClose(rPdV4Csa.pd_disagg.kv_transfer_gib_per_req, 9.7142, 1e-3, 'Sec 21.8a: PD 1M v4_csa KV transfer (9.71 GiB)');
+  assertClose(rCsa2.pd_disagg.kv_transfer_gib_per_req, 0.87166, 1e-3, 'Sec 21.8a: PD 1M csa2 KV transfer (0.87 GiB)');
+  assert(
+    rMha.pd_disagg.feasible_status === 'fail' &&
+    rGqa.pd_disagg.feasible_status === 'warn' &&
+    rMlaFp8.pd_disagg.feasible_status === 'pass' &&
+    rMsa2.pd_disagg.feasible_status === 'pass' &&
+    rMsa2.pd_disagg.mflashkv_tail_warmup_mib <= 512.0 &&
+    rMha.pd_disagg.kv_transfer_gib_per_req > rGqa.pd_disagg.kv_transfer_gib_per_req &&
+    rGqa.pd_disagg.kv_transfer_gib_per_req > rMlaFp8.pd_disagg.kv_transfer_gib_per_req &&
+    rMlaFp8.pd_disagg.kv_transfer_gib_per_req > rMsa2.pd_disagg.kv_transfer_gib_per_req &&
+    rMsa2.pd_disagg.kv_transfer_gib_per_req > rPdV4Csa.pd_disagg.kv_transfer_gib_per_req &&
+    rPdV4Csa.pd_disagg.kv_transfer_gib_per_req > rCsa2.pd_disagg.kv_transfer_gib_per_req,
+    'Sec 21.8a: PD 1M H800 status & monotonic hierarchy mha_64(fail)>>gqa_8(warn)>>mla_v3(pass)>msa2(tail<=512 MiB, pass)>v4_csa>csa2'
+  );
+
+  var msa2Pc = rMsa2.pd_disagg.prefix_cache_bw_gbs;
+  assert(
+    msa2Pc &&
+    msa2Pc.h90 > msa2Pc.h80 &&
+    msa2Pc.h80 > msa2Pc.h50 &&
+    msa2Pc.h50 > 0 &&
+    typeof msa2Pc.h_max_rdma === 'number' &&
+    isFinite(msa2Pc.h_max_rdma) &&
+    msa2Pc.h_max_rdma > 0 &&
+    msa2Pc.h_max_rdma < 1.0,
+    'Sec 21.8b: MSA2 App. A Eq. 28 Prefix-Cache Read-BW law satisfies h90 > h80 > h50 > 0 & finite 0 < h_max_rdma < 1'
+  );
+
+  var rMhaPdOn = Engine.computeAll(arch('mha_64', { pd_disagg_enabled: true }), H800);
+  assert(
+    rMha.cfg.pd_disagg_enabled === false &&
+    rMha.constraints_check[6].status === 'pass' &&
+    rMhaPdOn.constraints_check[6].status === 'fail' &&
+    rMhaPdOn.constraints_check[6].recommendation.indexOf('PD') >= 0,
+    'Sec 21.8c: Opt-in C7 preserves default pass on mha_64@1M when pd_disagg_enabled=false and surfaces PD fail when pd_disagg_enabled=true'
+  );
+
+  // 21.9 result.comm_constraints (6 cards: cc1..cc6) + strict KaTeX + zero NaN/Infinity + zero forbidden punct
+  var expectedCcIds = [
+    'cc1_tp_kv_dup', 'cc2_ulysses_heads', 'cc3_ring_overlap',
+    'cc4_decode_latency', 'cc5_scale_out_spill', 'cc6_pd_kv_transfer'
+  ];
+  assert(
+    Array.isArray(rMsa2.comm_constraints) &&
+    rMsa2.comm_constraints.length === 6 &&
+    rMsa2.comm_constraints.map(function (c) { return c.id; }).join(',') === expectedCcIds.join(','),
+    'Sec 21.9a: result.comm_constraints returns exactly 6 canonical cards (cc1_tp_kv_dup..cc6_pd_kv_transfer)'
+  );
+
+  var ccTestGpus = [H800, COMM_GB300, COMM_VERA, COMM_PRO6000];
+  var ccAllRes = [rTrMhaUsp64, rTrMsa2Sp64, rTrMsa2Tu64k, rMlaDpAttn, rMhaPdOn];
+  PRESETS.ARCH_PRESETS.filter(function (a) { return a.id !== 'custom' && !a.is_custom; }).forEach(function (a) {
+    ccTestGpus.forEach(function (g) {
+      ccAllRes.push(Engine.computeAll(a.config, g));
+    });
+  });
+  var ccOk = true;
+  var ccErr = '';
+  var ccCardsChecked = 0;
+  ccAllRes.forEach(function (resObj, rIdx) {
+    if (!Array.isArray(resObj.comm_constraints) || resObj.comm_constraints.length !== 6) {
+      ccOk = false;
+      if (!ccErr) ccErr = 'case ' + rIdx + ' comm_constraints length != 6';
+      return;
+    }
+    resObj.comm_constraints.forEach(function (cc) {
+      ccCardsChecked++;
+      var texts = [
+        cc.name, cc.short_name, cc.kicker, cc.actual_str, cc.limit_str,
+        cc.margin_str, cc.bottleneck_cause, cc.recommendation, cc.ref_doc
+      ];
+      texts.forEach(function (s) {
+        if (typeof s === 'string' && (forbiddenRe.test(s) || /\b(NaN|Infinity)\b/.test(s))) {
+          ccOk = false;
+          if (!ccErr) ccErr = 'case ' + rIdx + ' ' + cc.id + ' invalid text: ' + s.slice(0, 60);
+        }
+      });
+      [cc.formula_latex, cc.formula_live_latex].forEach(function (tex) {
+        if (typeof tex !== 'string' || !tex || forbiddenRe.test(tex) || tex.indexOf('NaN') >= 0 || tex.indexOf('Infinity') >= 0) {
+          ccOk = false;
+          if (!ccErr) ccErr = 'case ' + rIdx + ' ' + cc.id + ' invalid tex: ' + tex;
+          return;
+        }
+        try {
+          katexLib.renderToString(tex, { displayMode: false, throwOnError: true, strict: true });
+        } catch (err) {
+          ccOk = false;
+          if (!ccErr) ccErr = 'case ' + rIdx + ' ' + cc.id + ' KaTeX: ' + err.message;
+        }
+      });
+    });
+  });
+  assert(
+    ccOk && ccCardsChecked === 45 * 6,
+    'Sec 21.9b: Strict KaTeX + zero NaN/Infinity + zero forbidden punct across all ' + ccCardsChecked + ' comm_constraints cards (10 archs x 4 GPUs + 5 edge cases)' + (ccErr ? (' -> ' + ccErr) : '')
+  );
+
+  // 21.10 sweepParallelContext exports all 27 keys cleanly with zero NaN
+  var expectedParSweepKeys = [
+    'N', 'label',
+    'tp_su_dec_x', 'tp_pcie_dec_x', 'cp_su_dec_x', 'cp_pcie_dec_x',
+    'tp_su_dec_eff_x', 'tp_pcie_dec_eff_x', 'cp_su_dec_eff_x', 'cp_pcie_dec_eff_x',
+    'tp_su_pre_x', 'tp_pcie_pre_x', 'cp_su_pre_x', 'cp_pcie_pre_x',
+    'cp_su_r_hide', 'cp_pcie_r_hide', 'cp_su_r_hide_step', 'cp_pcie_r_hide_step',
+    'train_tp_su_x', 'train_zigzag_su_x', 'train_usp_su_x', 'train_sparse_su_x',
+    'train_zigzag_rdma_x', 'train_r_hide_bwd_su',
+    'pd_xfer_rdma_ms', 'pd_xfer_su_ms', 'pd_xfer_pct_ttft'
+  ];
+  var swp27Ok = true;
+  var swp27Err = '';
+  ['mha_64', 'gqa_8', 'mla_v3', 'msa2', 'csa2'].forEach(function (aid) {
+    var swp = Engine.sweepParallelContext(arch(aid), H800);
+    if (!swp || !Array.isArray(swp.points) || swp.points.length < 8) {
+      swp27Ok = false;
+      if (!swp27Err) swp27Err = aid + ' invalid sweep points';
+      return;
+    }
+    swp.points.forEach(function (pt, pIdx) {
+      var ks = Object.keys(pt);
+      if (ks.length !== 27) {
+        swp27Ok = false;
+        if (!swp27Err) swp27Err = aid + '[' + pIdx + '] keys=' + ks.length;
+      }
+      expectedParSweepKeys.forEach(function (k) {
+        if (!Object.prototype.hasOwnProperty.call(pt, k)) {
+          swp27Ok = false;
+          if (!swp27Err) swp27Err = aid + '[' + pIdx + '] missing ' + k;
+        } else if (k !== 'label' && typeof pt[k] === 'number' && !isFinite(pt[k])) {
+          swp27Ok = false;
+          if (!swp27Err) swp27Err = aid + '[' + pIdx + '].' + k + '=' + pt[k];
+        } else if (k !== 'label' && typeof pt[k] !== 'number' && pt[k] !== null) {
+          swp27Ok = false;
+          if (!swp27Err) swp27Err = aid + '[' + pIdx + '].' + k + ' bad type ' + typeof pt[k];
+        }
+      });
+    });
+  });
+  assert(swp27Ok, 'Sec 21.10: sweepParallelContext exports all 27 keys cleanly (zero NaN/Infinity) across 5 representative archs' + (swp27Err ? (' -> ' + swp27Err) : ''));
+
   log('---------------------------------------------------------');
   log('TOTAL PASSED: ' + passed + ' | FAILED: ' + failed);
   if (failed > 0) {
