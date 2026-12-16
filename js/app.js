@@ -2982,7 +2982,7 @@
   function buildConstraintGaugeHtml(c) {
     var sc = statusClass(c.status);
     var direction = c.direction || ((c.id === 'c2_hbm_bw' || c.id === 'c3_mma_tile' || c.id === 'c4_sfu_exp') ? 'higher_better' : 'lower_safer');
-    var dirLabel = direction === 'higher_better' ? '越高越优 (>=100% 达标)' : '越低越安全 (<=100% 墙内)';
+    var dirLabel = c.direction_label || (direction === 'higher_better' ? '越高越优 (>=100% 达标)' : '越低越安全 (<=100% 墙内)');
     var utilPct = (typeof c.util_pct === 'number' && isFinite(c.util_pct))
       ? c.util_pct
       : computeConstraintBarPct(c);
@@ -2991,7 +2991,8 @@
     var headroomText = (typeof c.headroom_pct === 'number' && isFinite(c.headroom_pct))
       ? (' | 裕度 ' + fmtSignedPct(c.headroom_pct, 1))
       : '';
-    var marginSummary = (c.margin_str ? (c.margin_str + ' | ') : '') + '占比 ' + utilText + headroomText;
+    var ratioWord = (c.id === 'c4_sfu_exp') ? '配比覆盖 ' : '占比 ';
+    var marginSummary = (c.margin_str ? (c.margin_str + ' | ') : '') + ratioWord + utilText + headroomText;
 
     return (
       '<div class="constraint-gauge">' +
@@ -3027,6 +3028,94 @@
         '<span class="constraint-eq-label">' + escapeHtml(labelText || 'Governing Equation') + '</span>' +
         '<div class="constraint-eq-math">' + mainMath + '</div>' +
         liveHtml +
+      '</div>'
+    );
+  }
+
+  function buildSfuBreakdownHtml(c) {
+    if (!c || !c.sfu_breakdown) return '';
+    var bd = c.sfu_breakdown;
+    var precList = Array.isArray(bd.precision_matrix) ? bd.precision_matrix : [];
+    var precPills = [];
+    for (var pi = 0; pi < precList.length; pi++) {
+      var pr = precList[pi];
+      var pSc = statusClass(pr.status);
+      var actCls = pr.is_active ? ' is-active' : '';
+      var phaseSub = (Math.abs(pr.eta_pre - pr.eta_dec) > 0.005)
+        ? ('Pre ' + fmtNum(pr.eta_pre * 100, 0) + '% / Dec ' + fmtNum(pr.eta_dec * 100, 0) + '%')
+        : ('R_HW=' + fmtNum(pr.r_hw, 0) + ' | (d_k+d_v)*=' + fmtNum(pr.dk_dv_star, 0));
+      precPills.push(
+        '<div class="sfu-prec-pill ' + pSc + actCls + '">' +
+          '<div class="sfu-prec-top">' +
+            '<span class="sfu-prec-name">' + escapeHtml(pr.label) + (pr.is_active ? ' (当前)' : '') + '</span>' +
+            '<span class="sfu-prec-eta ' + pSc + '">' + fmtNum(pr.eta * 100, 1) + '% ' + escapeHtml(String(pr.status || '').toUpperCase()) + '</span>' +
+          '</div>' +
+          '<div class="sfu-prec-sub">' + mathHtml(phaseSub) + '</div>' +
+        '</div>'
+      );
+    }
+
+    var phaseRows = [];
+    var ph = bd.phases || {};
+    var orderedPhases = [ph.prefill, ph.decode, ph.bwd];
+    if (ph.kl_bwd && (ph.kl_bwd.active || (bd.indexer_sfu && bd.indexer_sfu.has_indexer))) {
+      orderedPhases.push(ph.kl_bwd);
+    }
+    for (var qi = 0; qi < orderedPhases.length; qi++) {
+      var pObj = orderedPhases[qi];
+      if (!pObj) continue;
+      var isWorst = (pObj.id === bd.worst_active_phase);
+      var isInactive = (pObj.id === 'kl_bwd' && !pObj.active) || (pObj.id === 'bwd' && !pObj.active);
+      var qSc = isInactive ? 'status-neutral' : statusClass(pObj.status);
+      var dimStr = (pObj.id === 'kl_bwd')
+        ? ('d_k=' + fmtNum(pObj.d_k, 0) + ' (无 PV)')
+        : (fmtNum(pObj.d_k, 0) + '/' + fmtNum(pObj.d_v, 0));
+      var rhoValStr = !isFinite(pObj.rho_eff)
+        ? 'inf (无 exp)'
+        : ((pObj.exp_mult && pObj.exp_mult > 1.0001) ? fmtNum(pObj.rho_eff, 1) : fmtNum(pObj.rho_eff, 0));
+      var multTag = (pObj.exp_mult && pObj.exp_mult > 1.0001)
+        ? (' [/' + fmtNum(pObj.exp_mult, 3) + ']')
+        : '';
+      var etaCell = isInactive
+        ? ('参考 ' + fmtNum(pObj.eta * 100, 1) + '%')
+        : (fmtNum(pObj.eta * 100, 1) + '%');
+      var bnLabel = isInactive
+        ? '未启用'
+        : (pObj.is_actual_bottleneck ? 'SFU-Bound!' : (String(pObj.bottleneck || 'COMP') + ' 掩蔽'));
+      var bnCls = isInactive ? 'tag-muted' : (pObj.is_actual_bottleneck ? 'tag-sfu-hit' : 'tag-masked');
+      phaseRows.push(
+        '<tr class="' + (isWorst ? 'sfu-row-worst' : '') + (isInactive ? ' sfu-row-inactive' : '') + '">' +
+          '<td><strong>' + escapeHtml(pObj.label) + '</strong>' + (isWorst ? ' <span class="sfu-gov-tag">主导</span>' : '') + '</td>' +
+          '<td class="mono">' + mathHtml(dimStr) + '</td>' +
+          '<td class="mono">' + escapeHtml(rhoValStr + multTag) + ' / ' + fmtNum(pObj.r_hw, 0) + '</td>' +
+          '<td class="mono"><span class="sfu-eta-chip ' + qSc + '">' + escapeHtml(etaCell) + '</span></td>' +
+          '<td><span class="sfu-bn-tag ' + bnCls + '">' + escapeHtml(bnLabel) + '</span></td>' +
+        '</tr>'
+      );
+    }
+
+    var idxInfo = bd.indexer_sfu || null;
+    var idxLine = idxInfo
+      ? ('<div class="sfu-idx-note">' +
+           '<span class="sfu-idx-label">索引器 SFU:</span> ' +
+           '<span>' + mathHtml(idxInfo.mode_label) + (idxInfo.has_indexer ? (' | 反事实含 Softmax 仅 ' + fmtNum(idxInfo.counterfactual_eta_active * 100, 1) + '% (rho_idx=' + fmtNum(idxInfo.counterfactual_rho, 0) + ')') : '') + '</span>' +
+         '</div>')
+      : '';
+
+    return (
+      '<div class="sfu-breakdown-box">' +
+        '<div class="sfu-bd-head">' +
+          '<span class="sfu-bd-title">多精度 SFU 预警 (同芯片全原生精度对照)</span>' +
+          (bd.legacy_bf16_trap ? '<span class="sfu-trap-badge">BF16 窄头陷阱</span>' : '') +
+        '</div>' +
+        '<div class="sfu-prec-strip">' + precPills.join('') + '</div>' +
+        '<div class="sfu-phase-wrap">' +
+          '<table class="sfu-phase-table">' +
+            '<thead><tr><th>阶段</th><th>头维</th><th>有效 rho / R_HW</th><th>SFU 上限</th><th>实际瓶颈</th></tr></thead>' +
+            '<tbody>' + phaseRows.join('') + '</tbody>' +
+          '</table>' +
+        '</div>' +
+        idxLine +
       '</div>'
     );
   }
@@ -3156,6 +3245,7 @@
             '</div>' +
             '<div class="constraint-pane-right">' +
               buildConstraintEquationHtml(c, 'Governing Equation') +
+              buildSfuBreakdownHtml(c) +
               ((cause || chipsHtml)
                 ? ('<div class="constraint-diagnosis">' +
                      (cause ? ('<p class="diag-cause"><span class="diag-cause-label">微架构根因:</span>' + mathHtml(cause) + '</p>') : '') +
@@ -3342,6 +3432,12 @@
       '</div>' +
       '<div class="constraint-telemetry">' + buildConstraintGaugeHtml(c) + '</div>' +
       modalEqBlock +
+      (c.sfu_breakdown
+        ? ('<div class="modal-section">' +
+             '<div class="modal-section-title"><span>多阶段 x 多精度 SFU 指数墙全景剖析</span><span class="ref-doc-tag">区分理论上限 vs 实际瓶颈</span></div>' +
+             buildSfuBreakdownHtml(c) +
+           '</div>')
+        : '') +
       '<div class="modal-section">' +
         '<div class="modal-section-title"><span>微架构根因与硬件边界上下文</span><span class="ref-doc-tag">' + escapeHtml(r.hw.name) + '</span></div>' +
         '<div class="constraint-diagnosis">' +

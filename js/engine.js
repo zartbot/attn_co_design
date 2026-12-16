@@ -2190,7 +2190,7 @@
         bwd_3dk_2dv_actual: 3.0 * p.d_k_bwd + 2.0 * p.d_v_bwd,
         actual_dk_dv: p.d_k_dec + p.d_v_dec,
         sfu_tflops_cap: p.decPSfu,
-        poly_exp2_applicable: (hw.id === 'b200_sxm') || (hw.tmem_kib > 0 && hw.r_hw_fp8 >= 1024)
+        poly_exp2_applicable: (hw.id === 'b200_sxm') || (hw.tmem_kib > 0 && (hw.r_hw_fp8 >= 1024 || (hw.native_fp4 && hw.r_hw_fp4 >= 1024)))
       },
       onchip: {
         sram_label: hw.sram_label,
@@ -4477,6 +4477,11 @@
 
     var decFlopsPerExp = 2.0 * (d_k_dec + d_v_dec);
     var decSfuUtilCap = Math.min(1.0, decFlopsPerExp / fwdRes.r_hw);
+    var decSplitKvExpMult = (cfg.cp_size > 1 && cfg.cp_scheme !== 'ulysses')
+      ? (1.0 + cfg.cp_size / Math.max(1.0, T_active))
+      : 1.0;
+    var decFlopsPerExpEff = decFlopsPerExp / decSplitKvExpMult;
+    var decSfuUtilCapEff = Math.min(1.0, decFlopsPerExpEff / fwdRes.r_hw);
 
     var decPMma = decMmaUtil * fwdRes.peak_tflops;
     var decPSfu = decSfuUtilCap * fwdRes.peak_tflops;
@@ -5136,7 +5141,14 @@
     var preBytesIdxLayer = preIdxQBytesLayer + preIdxKBytesLayer;
     var preAiMain = preFlopsMainLayer / Math.max(1, preBytesMainLayer);
 
-    var preFlopsPerExp = 2.0 * (d_k_pre + d_v_pre);
+    var preCombineExpMult = (cfg.sparse_enabled && effectiveFwdTraversal === 'KV-Outer' && hasActiveSparsePreGlobal)
+      ? (1.0 + 1.0 / Math.max(1.0, cfg.B_k))
+      : 1.0;
+    var preCombineExpMultExact = (hasActiveSparsePreGlobal && effectiveFwdTraversal === 'KV-Outer' && eMainPreLayer > 0)
+      ? (1.0 + sFwdPairingsLayer / Math.max(1.0, eMainPreLayer))
+      : 1.0;
+    var preFlopsPerExpRaw = 2.0 * (d_k_pre + d_v_pre);
+    var preFlopsPerExp = preFlopsPerExpRaw / preCombineExpMult;
     var preSfuCap = Math.min(1.0, preFlopsPerExp / fwdRes.r_hw);
 
     // Pure-compute lower bound (uniform fwdRes.peak_tflops) AND exact per-layer-group 3-wall Roofline:
@@ -6478,6 +6490,7 @@
       short_name: 'HBM 带宽墙',
       kicker: 'WALL 02 | HBM BANDWIDTH & AI',
       direction: 'higher_better',
+      direction_label: '越高越优 (>=100% 拐点)',
       status: c2Status,
       actual: decAiExact,
       limit: ridgeFwd,
@@ -6534,6 +6547,7 @@
       short_name: 'MMA Tile 墙',
       kicker: 'WALL 03 | TENSOR CORE MMA TILE',
       direction: 'higher_better',
+      direction_label: '越高越优 (100% 零填充)',
       status: c3Status,
       actual: decMmaUtil * 100.0,
       limit: 100.0,
@@ -6564,15 +6578,313 @@
       recommendation: c3Rec
     });
 
-    // C4: SFU (exp) / Softmax Wall (showing both raw & effective SFU throughput!)
-    var c4Status = (decSfuUtilCap >= 0.85) ? 'pass' : (decSfuUtilCap >= 0.60 ? 'warn' : 'fail');
-    var c4Rec = (c4Status === 'pass')
-      ? '主分支 2(d_k+d_v)=' + decFlopsPerExp + ' 充分摊薄 SFU 指数耗时 (上限 ' + (decSfuUtilCap * 100).toFixed(1) + '%).'
-      : '受非对称 SFU 指数墙压制, Tensor Core 上限被锁死在 ' + (decSfuUtilCap * 100).toFixed(1) + '%! 建议拓宽 (d_k, d_v) 至 (256, 192)+ 并在索引器中剔除 exp.';
-    var c4Star = hwEnvelope.sfu.dk_dv_star_eff_active;
-    var c4Cause = (c4Status === 'pass')
-      ? (hw.short_name + ' ' + fwdRes.prec + ' 有效 SFU ' + hwEnvelope.sfu.eff_texps.toFixed(2) + ' TExp/s (裸 ' + hw.sfu_texps.toFixed(1) + ' TExp/s, R_HW=' + fwdRes.r_hw + '), 平衡下界 (d_k+d_v)*=' + c4Star.toFixed(0) + ', 当前 ' + (d_k_dec + d_v_dec) + ' 达成 ' + (decSfuUtilCap * 100).toFixed(1) + '% 上限.')
-      : (hw.short_name + ' ' + fwdRes.prec + ' 有效 SFU ' + hwEnvelope.sfu.eff_texps.toFixed(2) + ' TExp/s (裸 ' + hw.sfu_texps.toFixed(1) + ' TExp/s) 要求 d_k+d_v>=' + c4Star.toFixed(0) + ' (85% 门槛 ' + hwEnvelope.sfu.dk_dv_85pct_active.toFixed(0) + '), 当前 ' + (d_k_dec + d_v_dec) + ' 被指数指令截断至 ' + (decSfuUtilCap * 100).toFixed(1) + '%!' + (hwEnvelope.sfu.poly_exp2_applicable ? ' FA4 可借多项式 exp2 + 条件重缩放部分缓解.' : ''));
+    // C4: SFU (exp) / Softmax Wall (Multi-Phase x Multi-Precision + Combine exp2 + Indexer Role + Active Bottleneck)
+    var sfuStatusOf = function (etaVal) {
+      return (etaVal >= 0.85) ? 'pass' : (etaVal >= 0.60 ? 'warn' : 'fail');
+    };
+    var fp4LabelHw = (hw.tmem_kib > 0 || hw.arch_gen.indexOf('Blackwell') >= 0 || hw.arch_gen.indexOf('Rubin') >= 0) ? 'NVFP4' : 'FP4';
+    var precDisplayName = function (pName) {
+      return (pName === 'FP4') ? fp4LabelHw : pName;
+    };
+    var klBwdActive = Boolean(cfg.kl_bwd_enabled && cfg.sparse_enabled && idxActive && eKlTotal > 0);
+    var klFlopsPerExp = 2.0 * d_k_bwd;
+    var safeBwdRhw = Math.max(1.0, bwdRes.r_hw);
+
+    var sfuPhasePrefill = {
+      id: 'prefill',
+      label: 'Prefill',
+      d_k: d_k_pre,
+      d_v: d_v_pre,
+      rho_raw: preFlopsPerExpRaw,
+      rho_eff: preFlopsPerExp,
+      exp_mult: preCombineExpMult,
+      exp_mult_exact: preCombineExpMultExact,
+      extra_exp_note: (preCombineExpMult > 1.0001)
+        ? ('KV-Outer Combine +' + ((preCombineExpMult - 1.0) * 100.0).toFixed(2) + '% exp2 (1+1/B_k)')
+        : ((cfg.local_swa_window > 0 || topoInfo) ? 'Global + Local SWA 双流在线 Softmax' : 'Q-Outer 单次在线 Softmax'),
+      r_hw: fwdRes.r_hw,
+      prec: fwdRes.prec,
+      prec_label: precDisplayName(fwdRes.prec),
+      eta: preSfuCap,
+      coverage_pct: clamp((preFlopsPerExp / safeRhw) * 100.0, 0, 999),
+      status: sfuStatusOf(preSfuCap),
+      bottleneck: preBottleneck,
+      is_actual_bottleneck: (preBottleneck === 'SFU')
+    };
+    var sfuPhaseDecode = {
+      id: 'decode',
+      label: 'Decode',
+      d_k: d_k_dec,
+      d_v: d_v_dec,
+      rho_raw: decFlopsPerExp,
+      rho_eff: decFlopsPerExpEff,
+      exp_mult: decSplitKvExpMult,
+      extra_exp_note: (decSplitKvExpMult > 1.0001)
+        ? ('Split-KV CP=' + cfg.cp_size + ' Combine +' + ((decSplitKvExpMult - 1.0) * 100.0).toFixed(2) + '% exp2')
+        : (isLatentMode && cfg.mla_absorbed ? '吸收态宽头 (576/512) 充分摊薄 exp' : ((cfg.local_swa_window > 0 || topoInfo) ? 'Global + Local SWA 双流在线 Softmax' : '单次在线 Softmax')),
+      r_hw: fwdRes.r_hw,
+      prec: fwdRes.prec,
+      prec_label: precDisplayName(fwdRes.prec),
+      eta: decSfuUtilCapEff,
+      coverage_pct: clamp((decFlopsPerExpEff / safeRhw) * 100.0, 0, 999),
+      status: sfuStatusOf(decSfuUtilCapEff),
+      bottleneck: decBottleneck,
+      is_actual_bottleneck: (decBottleneck === 'SFU')
+    };
+    var sfuPhaseBwd = {
+      id: 'bwd',
+      label: 'Backward',
+      active: Boolean(cfg.recompute_p),
+      recompute_p: Boolean(cfg.recompute_p),
+      d_k: d_k_bwd,
+      d_v: d_v_bwd,
+      rho_raw: bwdFlopsPerExp,
+      rho_eff: bwdFlopsPerExp,
+      exp_mult: 1.0,
+      extra_exp_note: cfg.recompute_p ? '5-GEMM 重算 P: 2(3d_k+2d_v) 高度摊薄' : '未开 recompute_p (无反向 exp, 换取 HBM 存 P)',
+      r_hw: bwdRes.r_hw,
+      prec: bwdRes.prec,
+      prec_label: precDisplayName(bwdRes.prec),
+      eta: bwdSfuCap,
+      coverage_pct: cfg.recompute_p ? clamp((bwdFlopsPerExp / safeBwdRhw) * 100.0, 0, 999) : 999,
+      status: sfuStatusOf(bwdSfuCap),
+      bottleneck: bwdBottleneck,
+      is_actual_bottleneck: (bwdBottleneck === 'SFU')
+    };
+    var sfuPhaseKl = {
+      id: 'kl_bwd',
+      label: 'KL 教师反向',
+      active: klBwdActive,
+      d_k: d_k_bwd,
+      d_v: 0,
+      rho_raw: klFlopsPerExp,
+      rho_eff: klFlopsPerExp,
+      exp_mult: 1.0,
+      extra_exp_note: klBwdActive
+        ? '仅教师 QK^T + Softmax (无 PV GEMM), rho_KL=2*d_k 减半'
+        : ('未启用 (若开启则无 PV GEMM, rho_KL=2*d_k=' + Math.round(klFlopsPerExp) + ')'),
+      r_hw: bwdRes.r_hw,
+      prec: bwdRes.prec,
+      prec_label: precDisplayName(bwdRes.prec),
+      eta: bwdKlSfuCap,
+      coverage_pct: clamp((klFlopsPerExp / safeBwdRhw) * 100.0, 0, 999),
+      status: sfuStatusOf(bwdKlSfuCap),
+      bottleneck: (bwdKlSfuCap < 1.0) ? 'SFU' : 'COMP',
+      is_actual_bottleneck: Boolean(klBwdActive && bwdKlSfuCap < 1.0 && (bwdKlSfuCap * bwdRes.peak_tflops <= (hw.bw_gbs / 1000.0) * klAi))
+    };
+
+    var rhoFwdGov = Math.min(preFlopsPerExp, decFlopsPerExpEff);
+    var sfuPrecMatrix = [];
+    var sfuPrecCandidates = [
+      { prec: 'BF16', label: 'BF16', r_hw: hw.r_hw_bf16, supported: true },
+      { prec: 'FP8',  label: 'FP8',  r_hw: hw.r_hw_fp8,  supported: hw.native_fp8 },
+      { prec: 'FP4',  label: fp4LabelHw, r_hw: hw.r_hw_fp4, supported: hw.native_fp4 }
+    ];
+    var fp8PrecRow = null;
+    var fp4PrecRow = null;
+    var lowPrecWorstRow = null;
+    for (var spci = 0; spci < sfuPrecCandidates.length; spci++) {
+      var spc = sfuPrecCandidates[spci];
+      if (!spc.supported) continue;
+      var safePRhw = Math.max(1.0, spc.r_hw);
+      var pEtaPre = Math.min(1.0, preFlopsPerExp / safePRhw);
+      var pEtaDec = Math.min(1.0, decFlopsPerExpEff / safePRhw);
+      var pEtaGov = Math.min(pEtaPre, pEtaDec);
+      var pRow = {
+        prec: spc.prec,
+        label: spc.label,
+        is_active: (fwdRes.prec === spc.prec),
+        r_hw: spc.r_hw,
+        dk_dv_star: spc.r_hw / 2.0,
+        eta: pEtaGov,
+        eta_pre: pEtaPre,
+        eta_dec: pEtaDec,
+        coverage_pct: clamp((rhoFwdGov / safePRhw) * 100.0, 0, 999),
+        status: sfuStatusOf(pEtaGov)
+      };
+      sfuPrecMatrix.push(pRow);
+      if (spc.prec === 'FP8') fp8PrecRow = pRow;
+      if (spc.prec === 'FP4') fp4PrecRow = pRow;
+      if (!pRow.is_active && pRow.r_hw > fwdRes.r_hw) {
+        if (!lowPrecWorstRow || pRow.eta < lowPrecWorstRow.eta - 1e-9 || (Math.abs(pRow.eta - lowPrecWorstRow.eta) <= 1e-9 && pRow.r_hw > lowPrecWorstRow.r_hw)) {
+          lowPrecWorstRow = pRow;
+        }
+      }
+    }
+
+    var idxCounterfactualRho = 2.0 * cfg.d_I;
+    var idxCfEtaActive = Math.min(1.0, idxCounterfactualRho / safeRhw);
+    var idxCfEtaFp8 = hw.native_fp8 ? Math.min(1.0, idxCounterfactualRho / Math.max(1.0, hw.r_hw_fp8)) : null;
+    var idxCfEtaFp4 = hw.native_fp4 ? Math.min(1.0, idxCounterfactualRho / Math.max(1.0, hw.r_hw_fp4)) : null;
+    var idxSfuModeLabel = '无稀疏索引器';
+    if (idxActive) {
+      if (cfg.C_idx > 1 && cfg.hsi_pool === 0) {
+        idxSfuModeLabel = '无检索 exp (写 KV 一次性 4x 池化, 检索 Max-Max)';
+      } else if (cfg.hsi_pool > 0) {
+        idxSfuModeLabel = '无检索 exp (HSI 层次索引免 Softmax)';
+      } else if (cfg.H_I >= 32) {
+        idxSfuModeLabel = '无检索 exp (ReLU 线性打分免 Softmax)';
+      } else {
+        idxSfuModeLabel = '无检索 exp (原始 Max-Max 块打分)';
+      }
+    } else if (cfg.swa_enabled || cfg.local_swa_window > 0) {
+      idxSfuModeLabel = '无索引器 (SWA 窗口与全局共享标准 Softmax)';
+    }
+    var idxSfuNote = idxActive
+      ? ('索引器无 PV GEMM, 若含 Softmax 则 rho_idx=2*d_I=' + Math.round(idxCounterfactualRho) + ' (当前 ' + precDisplayName(fwdRes.prec) + ' 仅 ' + (idxCfEtaActive * 100.0).toFixed(1) + '%' + (idxCfEtaFp8 !== null ? (', FP8 仅 ' + (idxCfEtaFp8 * 100.0).toFixed(1) + '%') : '') + (idxCfEtaFp4 !== null ? (', ' + fp4LabelHw + ' 仅 ' + (idxCfEtaFp4 * 100.0).toFixed(1) + '%') : '') + '), 故架构刻意剔除检索 Softmax.')
+      : '当前架构无独立稀疏索引器, 全部 SFU 指数开销集中于主注意力分支.';
+    var sfuIndexerInfo = {
+      has_indexer: Boolean(idxActive),
+      uses_exp: false,
+      mode_label: idxSfuModeLabel,
+      H_I: cfg.H_I,
+      d_I: cfg.d_I,
+      counterfactual_rho: idxCounterfactualRho,
+      counterfactual_eta_active: idxCfEtaActive,
+      counterfactual_eta_fp8: idxCfEtaFp8,
+      counterfactual_eta_fp4: idxCfEtaFp4,
+      note: idxSfuNote
+    };
+
+    // Determine governing active phase across Prefill, Decode, Backward (if recompute_p), and KL Backward (if active)
+    var worstActivePhaseObj = sfuPhasePrefill;
+    if (sfuPhaseDecode.eta < worstActivePhaseObj.eta - 1e-9 ||
+        (Math.abs(sfuPhaseDecode.eta - worstActivePhaseObj.eta) <= 1e-9 && sfuPhaseDecode.rho_eff < worstActivePhaseObj.rho_eff - 1e-9)) {
+      worstActivePhaseObj = sfuPhaseDecode;
+    }
+    if (sfuPhaseBwd.active && sfuPhaseBwd.eta < worstActivePhaseObj.eta - 1e-9) {
+      worstActivePhaseObj = sfuPhaseBwd;
+    }
+    if (sfuPhaseKl.active && sfuPhaseKl.eta < worstActivePhaseObj.eta - 1e-9) {
+      worstActivePhaseObj = sfuPhaseKl;
+    }
+
+    var legacyBf16Trap = Boolean(
+      fwdRes.prec === 'BF16' &&
+      ((fp8PrecRow && fp8PrecRow.eta < 0.85) || (fp4PrecRow && fp4PrecRow.eta < 0.60))
+    );
+    var fp8ToFp4Risk = Boolean(fwdRes.prec === 'FP8' && fp4PrecRow && fp4PrecRow.eta < 0.85);
+    var anyActualSfuBottleneck = Boolean(
+      sfuPhasePrefill.is_actual_bottleneck ||
+      sfuPhaseDecode.is_actual_bottleneck ||
+      sfuPhaseBwd.is_actual_bottleneck ||
+      sfuPhaseKl.is_actual_bottleneck
+    );
+
+    var c4Status = 'pass';
+    if (worstActivePhaseObj.eta < 0.60) {
+      c4Status = 'fail';
+    } else if (worstActivePhaseObj.eta < 0.85) {
+      c4Status = 'warn';
+    } else if (legacyBf16Trap) {
+      c4Status = 'warn';
+    }
+
+    var worstActiveRho = worstActivePhaseObj.rho_eff;
+    var worstActiveRhw = worstActivePhaseObj.r_hw;
+    var worstActiveEta = worstActivePhaseObj.eta;
+    var worstActivePrecLabel = worstActivePhaseObj.prec_label;
+    var c4CoveragePct = clamp((worstActiveRho / Math.max(1.0, worstActiveRhw)) * 100.0, 0, 999);
+    var c4HeadroomPct = clamp(((worstActiveRho / Math.max(1.0, worstActiveRhw)) - 1.0) * 100.0, -100, 999);
+    var c4StarActive = worstActiveRhw / 2.0;
+    var c4Min85Active = 0.85 * c4StarActive;
+    var rhoDecStr = (decSplitKvExpMult > 1.0001) ? decFlopsPerExpEff.toFixed(1) : String(Math.round(decFlopsPerExpEff));
+    var rhoPreStr = (preCombineExpMult > 1.0001) ? preFlopsPerExp.toFixed(1) : String(Math.round(preFlopsPerExp));
+    var rhoGovStr = (worstActivePhaseObj.exp_mult > 1.0001) ? worstActiveRho.toFixed(1) : String(Math.round(worstActiveRho));
+
+    var sfuBreakdown = {
+      phases: {
+        prefill: sfuPhasePrefill,
+        decode: sfuPhaseDecode,
+        bwd: sfuPhaseBwd,
+        kl_bwd: sfuPhaseKl
+      },
+      precision_matrix: sfuPrecMatrix,
+      indexer_sfu: sfuIndexerInfo,
+      worst_active_phase: worstActivePhaseObj.id,
+      worst_active_label: worstActivePhaseObj.label,
+      worst_active_eta: worstActiveEta,
+      worst_active_rho: worstActiveRho,
+      worst_active_r_hw: worstActiveRhw,
+      worst_active_prec: worstActivePhaseObj.prec,
+      legacy_bf16_trap: legacyBf16Trap,
+      fp8_to_fp4_risk: fp8ToFp4Risk,
+      low_prec_risk: Boolean(legacyBf16Trap || fp8ToFp4Risk),
+      low_prec_worst_prec: lowPrecWorstRow ? lowPrecWorstRow.prec : null,
+      low_prec_worst_label: lowPrecWorstRow ? lowPrecWorstRow.label : null,
+      low_prec_worst_eta: lowPrecWorstRow ? lowPrecWorstRow.eta : null,
+      low_prec_worst_r_hw: lowPrecWorstRow ? lowPrecWorstRow.r_hw : null,
+      any_actual_sfu_bottleneck: anyActualSfuBottleneck
+    };
+    hwEnvelope.sfu.breakdown = sfuBreakdown;
+
+    var actualBnSummary = '实际 Roofline 瓶颈: Prefill=' + preBottleneck + ', Decode=' + decBottleneck + (sfuPhaseBwd.active ? (', Bwd=' + bwdBottleneck) : '');
+    var c4ActualStr = rhoGovStr + ' FLOPs/exp (' + worstActivePhaseObj.label + ' ' + (worstActiveEta * 100.0).toFixed(1) + '% 上限)';
+    var c4LimitStr = 'R_HW=' + worstActiveRhw + ' (' + worstActivePrecLabel + ')';
+    var c4MarginStr = '';
+    if (worstActiveEta < 0.85) {
+      c4MarginStr = worstActivePhaseObj.label + ' SFU 截断 -' + ((1.0 - worstActiveEta) * 100.0).toFixed(1) + '%';
+    } else if (legacyBf16Trap && lowPrecWorstRow) {
+      c4MarginStr = '当前 BF16 免疫 / 升 ' + lowPrecWorstRow.label + ' 仅 ' + (lowPrecWorstRow.eta * 100.0).toFixed(1) + '%';
+    } else if (fp8ToFp4Risk && fp4PrecRow) {
+      c4MarginStr = '当前 FP8 达标 / ' + fp4PrecRow.label + ' 仅 ' + (fp4PrecRow.eta * 100.0).toFixed(1) + '%';
+    } else {
+      c4MarginStr = worstActiveRho >= worstActiveRhw
+        ? ('全阶段免疫 SFU 墙 (+' + Math.round(worstActiveRho - worstActiveRhw) + ')')
+        : ('全阶段达标 (' + (worstActiveEta * 100.0).toFixed(1) + '% >= 85%)');
+    }
+
+    var c4Cause = '';
+    var c4Rec = '';
+    if (worstActivePhaseObj.id === 'kl_bwd' && worstActiveEta < 0.85) {
+      c4Cause = 'KL 教师反向仅做 QK^T + Softmax (无 PV GEMM), 有效配比骤降至 rho_KL=2*d_k=' + Math.round(klFlopsPerExp) + ' vs ' + hw.short_name + ' ' + worstActivePrecLabel + ' R_HW=' + worstActiveRhw + ', SFU 上限被截断至 ' + (worstActiveEta * 100.0).toFixed(1) + '% (前向 Prefill/Decode 为 ' + (preSfuCap * 100.0).toFixed(1) + '%/' + (decSfuUtilCapEff * 100.0).toFixed(1) + '%). ' + actualBnSummary + '.';
+      c4Rec = 'KL 教师反向受无 PV 的 SFU 指数墙锁死在 ' + (worstActiveEta * 100.0).toFixed(1) + '%! 建议将 KL 蒸馏限于少量层或低频步, 或拓宽 d_k >= ' + Math.ceil(c4Min85Active) + ' 摊薄无 PV 指数耗时.';
+    } else if (worstActiveEta < 0.85) {
+      var phaseDiffNote = (d_k_pre !== d_k_dec || d_v_pre !== d_v_dec)
+        ? (' (Decode 吸收态 ' + rhoDecStr + ' 达 ' + (decSfuUtilCapEff * 100.0).toFixed(1) + '%, 但 Prefill 非吸收 ' + d_k_pre + '/' + d_v_pre + ' 仅 ' + rhoPreStr + ' FLOPs/exp)')
+        : (preCombineExpMult > 1.0001 ? (' (含 KV-Outer Combine 1+1/B_k=' + preCombineExpMult.toFixed(4) + 'x 额外 exp2)') : '');
+      c4Cause = hw.short_name + ' ' + worstActivePrecLabel + ' 有效 SFU ' + hwEnvelope.sfu.eff_texps.toFixed(2) + ' TExp/s (裸 ' + hw.sfu_texps.toFixed(1) + ' TExp/s, R_HW=' + worstActiveRhw + ') 要求 d_k+d_v>=' + Math.round(c4StarActive) + ' (85% 门槛 ' + Math.ceil(c4Min85Active) + '), 当前 ' + worstActivePhaseObj.label + ' 仅 ' + rhoGovStr + ' FLOPs/exp -> 上限 ' + (worstActiveEta * 100.0).toFixed(1) + '%' + phaseDiffNote + '. ' + actualBnSummary + (anyActualSfuBottleneck ? ' (当前已触及真实 SFU 瓶颈!).' : ' (当前尚被 BW/MMA 掩蔽, 一旦算强提升将直接撞 SFU 墙).');
+      c4Rec = worstActivePhaseObj.label + ' 阶段受非对称 SFU 指数墙截断至 ' + (worstActiveEta * 100.0).toFixed(1) + '%! ' + (isLatentMode && worstActivePhaseObj.id === 'prefill' ? '非吸收 Prefill 无法享受 576/512 宽头保护, 需配合 DSA 吸收态或 FA4 多项式 exp2 缓解.' : '建议拓宽 (d_k, d_v) 至 (256, 192)+ 配合 Shared-KV, 并在索引器中彻底剔除 exp.');
+    } else if (legacyBf16Trap && lowPrecWorstRow) {
+      var trapDetails = [];
+      if (fp8PrecRow && fp8PrecRow.eta < 0.85) trapDetails.push('FP8 (R_HW=' + fp8PrecRow.r_hw + ') -> ' + (fp8PrecRow.eta * 100.0).toFixed(1) + '%');
+      if (fp4PrecRow && fp4PrecRow.eta < 0.85) trapDetails.push(fp4PrecRow.label + ' (R_HW=' + fp4PrecRow.r_hw + ') -> ' + (fp4PrecRow.eta * 100.0).toFixed(1) + '%');
+      c4Cause = '窄头 (' + d_k_pre + '/' + d_v_pre + ', rho=' + rhoGovStr + (preCombineExpMult > 1.0001 ? ', 含 KV-Outer Combine 1+1/B_k=' + preCombineExpMult.toFixed(4) + 'x' : '') + ') 仅因当前停留在 BF16 (R_HW=' + worstActiveRhw + ') 暂避 SFU 墙; 一旦启用 ' + hw.short_name + ' 原生低精度将撞 SFU 墙: ' + trapDetails.join(', ') + '. ' + actualBnSummary + ' (BF16 浪费 2x-' + (hw.native_fp4 ? '6x' : '2x') + ' Tensor Core 算力).';
+      c4Rec = '存在低精度 SFU 陷阱: 当前 BF16 看似免疫, 但 ' + d_k_pre + '/' + d_v_pre + ' 窄头在 ' + hw.short_name + ' 切至 ' + lowPrecWorstRow.label + ' 将暴跌至 ' + (lowPrecWorstRow.eta * 100.0).toFixed(1) + '% (' + lowPrecWorstRow.status.toUpperCase() + ')! 建议按 MSA2 范式拓宽头维至 (256, 192)+ 并启用 Shared-KV 协同切换 FP8/NVFP4.';
+    } else {
+      var fp4AdvNote = (fp8ToFp4Risk && fp4PrecRow)
+        ? (' (注: 若升级至 ' + fp4PrecRow.label + ' R_HW=' + fp4PrecRow.r_hw + ', 上限将降至 ' + (fp4PrecRow.eta * 100.0).toFixed(1) + '% ' + fp4PrecRow.status.toUpperCase() + ')')
+        : '';
+      c4Cause = hw.short_name + ' ' + worstActivePrecLabel + ' 有效 SFU ' + hwEnvelope.sfu.eff_texps.toFixed(2) + ' TExp/s (裸 ' + hw.sfu_texps.toFixed(1) + ' TExp/s, R_HW=' + worstActiveRhw + '), 全阶段最紧 ' + worstActivePhaseObj.label + ' rho=' + rhoGovStr + ' 达成 ' + (worstActiveEta * 100.0).toFixed(1) + '% 上限' + fp4AdvNote + '. ' + actualBnSummary + '.';
+      c4Rec = '当前 ' + worstActivePrecLabel + ' 下 Prefill/Decode/Bwd 全阶段 SFU 达标 (最紧 ' + worstActivePhaseObj.label + ' ' + (worstActiveEta * 100.0).toFixed(1) + '%).' + (fp8ToFp4Risk && fp4PrecRow ? (' 若未来切至 ' + fp4PrecRow.label + ' (下界 ' + Math.round(fp4PrecRow.dk_dv_star) + '), 需进一步拓宽头维或借助 FA4 多项式 exp2.') : '');
+    }
+
+    var c4FormulaLatex = klBwdActive
+      ? '\\rho_{\\mathrm{SFU}} = \\frac{2(d_k+d_v)}{e_{\\mathrm{exp}}} \\;\\text{vs}\\; R_{\\mathrm{HW}}, \\quad \\eta_{\\mathrm{all}} = \\min(\\eta_{\\mathrm{pre}},\\, \\eta_{\\mathrm{dec}},\\, \\eta_{\\mathrm{bwd}},\\, \\eta_{\\mathrm{KL}})'
+      : '\\rho_{\\mathrm{SFU}} = \\frac{2(d_k+d_v)}{e_{\\mathrm{exp}}} \\;\\text{vs}\\; R_{\\mathrm{HW}}, \\quad \\eta_{\\mathrm{SFU}} = \\min\\!\\left(1,\\, \\frac{\\rho_{\\mathrm{SFU}}}{R_{\\mathrm{HW}}}\\right), \\quad \\eta_{\\mathrm{all}} = \\min(\\eta_{\\mathrm{pre}},\\, \\eta_{\\mathrm{dec}},\\, \\eta_{\\mathrm{bwd}})';
+
+    var c4LiveLatex = '';
+    if (worstActivePhaseObj.id === 'kl_bwd') {
+      c4LiveLatex = '\\rho_{\\mathrm{KL}} = 2(' + texNum(d_k_bwd) + ') = ' + texNum(klFlopsPerExp) + ' ' + (klFlopsPerExp >= safeBwdRhw ? '\\ge' : '<') + ' R_{\\mathrm{HW}}(\\mathrm{' + worstActivePrecLabel + '}) = ' + texNum(worstActiveRhw) + ' \\;\\Longrightarrow\\; \\eta_{\\mathrm{KL}} = ' + texNum(worstActiveEta * 100.0, 1) + '\\%';
+    } else if (d_k_pre !== d_k_dec || d_v_pre !== d_v_dec) {
+      c4LiveLatex = '\\mathrm{Pre}:\\,' + texNum(preFlopsPerExp, preCombineExpMult > 1.0001 ? 1 : 0) + '\\;(' + texNum(preSfuCap * 100.0, 1) + '\\%),\\; \\mathrm{Dec}:\\,' + texNum(decFlopsPerExpEff, decSplitKvExpMult > 1.0001 ? 1 : 0) + '\\;(' + texNum(decSfuUtilCapEff * 100.0, 1) + '\\%) \\;\\text{vs}\\; R_{\\mathrm{HW}}(\\mathrm{' + precDisplayName(fwdRes.prec) + '}) = ' + texNum(fwdRes.r_hw);
+    } else {
+      var rhoExprTex = (preCombineExpMult > 1.0001)
+        ? ('\\frac{2(' + texNum(d_k_pre) + '+' + texNum(d_v_pre) + ')}{' + texNum(preCombineExpMult, 3) + '} = ' + texNum(preFlopsPerExp, 1))
+        : (decSplitKvExpMult > 1.0001
+          ? ('\\frac{2(' + texNum(d_k_dec) + '+' + texNum(d_v_dec) + ')}{' + texNum(decSplitKvExpMult, 3) + '} = ' + texNum(decFlopsPerExpEff, 1))
+          : ('2(' + texNum(d_k_dec) + '+' + texNum(d_v_dec) + ') = ' + texNum(decFlopsPerExp)));
+      var lowPrecSuffixTex = ((legacyBf16Trap || fp8ToFp4Risk) && lowPrecWorstRow)
+        ? (' \\;\\big(\\mathrm{' + lowPrecWorstRow.label + '}:\\,' + texNum(rhoFwdGov, preCombineExpMult > 1.0001 ? 1 : 0) + '/' + texNum(lowPrecWorstRow.r_hw) + ' = ' + texNum(lowPrecWorstRow.eta * 100.0, 1) + '\\%\\big)')
+        : (' \\;\\Longrightarrow\\; \\eta_{\\mathrm{SFU}} = ' + texNum(worstActiveEta * 100.0, 1) + '\\%');
+      c4LiveLatex = rhoExprTex + ' ' + (worstActiveRho >= worstActiveRhw ? '\\ge' : '<') + ' R_{\\mathrm{HW}}(\\mathrm{' + worstActivePrecLabel + '}) = ' + texNum(worstActiveRhw) + lowPrecSuffixTex;
+    }
+
+    var tightestPrecLabel = hw.native_fp4 ? fp4LabelHw : (hw.native_fp8 ? 'FP8' : 'BF16');
+    var tightestPrecRhw = hw.native_fp4 ? hw.r_hw_fp4 : (hw.native_fp8 ? hw.r_hw_fp8 : hw.r_hw_bf16);
+    var tightestPrecStar = Math.round(tightestPrecRhw / 2.0);
+    var targetDkDvRec = Math.ceil(0.85 * ((legacyBf16Trap && lowPrecWorstRow) ? lowPrecWorstRow.dk_dv_star : c4StarActive));
+
     constraints.push({
       id: 'c4_sfu_exp',
       index: 4,
@@ -6580,34 +6892,36 @@
       short_name: 'SFU 指数墙',
       kicker: 'WALL 04 | SFU EXP2 / SOFTMAX',
       direction: 'higher_better',
+      direction_label: '越高越优 (>=85% 达标, 100% 免疫)',
       status: c4Status,
-      actual: decFlopsPerExp,
-      limit: fwdRes.r_hw,
-      ratio: decSfuUtilCap,
-      util_pct: decSfuUtilCap * 100.0,
-      headroom_pct: clamp(((decFlopsPerExp / safeRhw) - 1.0) * 100.0, -100, 999),
-      actual_str: decFlopsPerExp + ' FLOPs/exp (' + (decSfuUtilCap * 100).toFixed(1) + '% 上限)',
-      limit_str: 'R_HW=' + fwdRes.r_hw + ' (' + fwdRes.prec + ')',
-      margin_str: decFlopsPerExp >= fwdRes.r_hw
-        ? ('免疫 SFU 墙 (+' + (decFlopsPerExp - fwdRes.r_hw) + ')')
-        : ('SFU 截断 -' + ((1.0 - decSfuUtilCap) * 100).toFixed(1) + '%'),
-      formula: 'rho_SFU = 2*(d_k + d_v)  vs  R_HW  =>  (d_k+d_v)* = R_HW / 2',
-      formula_latex: '\\rho_{\\mathrm{SFU}} = 2(d_k + d_v) \\;\\text{vs}\\; R_{\\mathrm{HW}} \\;\\Longrightarrow\\; (d_k + d_v)^* = \\frac{R_{\\mathrm{HW}}}{2}, \\quad \\eta_{\\mathrm{SFU}} = \\min\\!\\left(1,\\, \\frac{2(d_k+d_v)}{R_{\\mathrm{HW}}}\\right)',
-      formula_live_latex: '2(' + texNum(d_k_dec) + ' + ' + texNum(d_v_dec) + ') = ' + texNum(decFlopsPerExp) + ' ' + (decFlopsPerExp >= fwdRes.r_hw ? '\\ge' : '<') + ' R_{\\mathrm{HW}} = ' + texNum(fwdRes.r_hw) + ' \\;\\Longrightarrow\\; \\eta_{\\mathrm{SFU}} = ' + texNum(decSfuUtilCap * 100.0, 1) + '\\%',
+      actual: worstActiveRho,
+      limit: worstActiveRhw,
+      ratio: worstActiveEta,
+      util_pct: c4CoveragePct,
+      headroom_pct: c4HeadroomPct,
+      actual_str: c4ActualStr,
+      limit_str: c4LimitStr,
+      margin_str: c4MarginStr,
+      formula: 'rho_SFU = 2*(d_k+d_v)/e_exp vs R_HW; eta_all = min(eta_pre, eta_dec, eta_bwd[, eta_KL])',
+      formula_latex: c4FormulaLatex,
+      formula_live_latex: c4LiveLatex,
       bottleneck_cause: c4Cause,
       hw_context: [
         'SFU ' + hwEnvelope.sfu.eff_texps.toFixed(2) + ' / ' + hw.sfu_texps.toFixed(1) + ' TExp/s',
-        '(d_k+d_v)*=' + c4Star.toFixed(0) + ' (' + fwdRes.prec + ')',
-        '85% 门槛 ' + hwEnvelope.sfu.dk_dv_85pct_active.toFixed(0),
-        hwEnvelope.fa_kernel.fa_gen
+        'Pre/Dec ' + (preSfuCap * 100.0).toFixed(0) + '%/' + (decSfuUtilCapEff * 100.0).toFixed(0) + '%',
+        '实际瓶颈 ' + preBottleneck + '/' + decBottleneck,
+        (lowPrecWorstRow ? (lowPrecWorstRow.label + ' ' + (lowPrecWorstRow.eta * 100.0).toFixed(0) + '%') : ('(d_k+d_v)*=' + Math.round(c4StarActive)))
       ],
       hw_mitigation: [
-        '拓宽头维至 d_k+d_v >= ' + Math.ceil(hwEnvelope.sfu.dk_dv_85pct_active) + ' (并配合 Shared-KV 避开反向 SMEM 墙)',
-        '在稀疏索引器中彻底剔除 Softmax/exp (采用原始 Max-Max 打分)',
+        '拓宽头维至 d_k+d_v >= ' + targetDkDvRec + ' (并配合 Shared-KV 避开反向 SMEM 墙' + (legacyBf16Trap && lowPrecWorstRow ? (', 以抵御 ' + lowPrecWorstRow.label + ' 下界 ' + Math.round(lowPrecWorstRow.dk_dv_star)) : '') + ')',
+        idxActive
+          ? ('稀疏索引器已剔除检索 Softmax (' + idxSfuModeLabel + '; 若含 exp 仅 ' + (idxCfEtaActive * 100.0).toFixed(1) + '% 上限)')
+          : '在稀疏索引器中彻底剔除 Softmax/exp (采用原始 Max-Max 或 ReLU 打分)',
         hw.has_2cta_mma
-          ? (hw.short_name + ' (' + hwEnvelope.fa_kernel.fa_gen + ' 2-CTA ' + Math.round(hw.cta2_smem_kib) + 'K SMEM / ' + Math.round(hw.cta2_tmem_kib) + 'K TMEM) 可解锁宽头抵御 ' + fwdRes.prec + ' 下界 ' + Math.round(c4Star))
+          ? (hw.short_name + ' (' + hwEnvelope.fa_kernel.fa_gen + ' 2-CTA ' + Math.round(hw.cta2_smem_kib) + 'K SMEM / ' + Math.round(hw.cta2_tmem_kib) + 'K TMEM) 可解锁宽头抵御 ' + tightestPrecLabel + ' 下界 ' + tightestPrecStar + (hwEnvelope.sfu.poly_exp2_applicable ? ' (配合 FA4 多项式 exp2 缓解)' : ''))
           : 'Blackwell/Rubin FA4+ 可启用 FMA 多项式 exp2 模拟与条件重缩放'
       ],
+      sfu_breakdown: sfuBreakdown,
       ref_doc: 'attn_bound.md Sec 2.1 / flashattn.md Sec 5.1',
       recommendation: c4Rec
     });
@@ -7119,7 +7433,10 @@
         mma_util: decMmaUtil,
         nq_zero_pad: nqZeroPad,
         flops_per_exp: decFlopsPerExp,
+        flops_per_exp_eff: decFlopsPerExpEff,
+        split_kv_exp_mult: decSplitKvExpMult,
         sfu_util_cap: decSfuUtilCap,
+        sfu_util_cap_eff: decSfuUtilCapEff,
         p_mma_tflops: decPMma,
         p_bw_tflops: decPBw,
         p_sfu_tflops: decPSfu,
@@ -7167,6 +7484,9 @@
         local_swa_prefill_amort: localSwaPrefillAmort,
         bytes_partial_obuf_layer: prePartialObufBytesLayer,
         flops_per_exp: preFlopsPerExp,
+        flops_per_exp_raw: preFlopsPerExpRaw,
+        combine_exp_mult: preCombineExpMult,
+        combine_exp_mult_exact: preCombineExpMultExact,
         sfu_cap: preSfuCap,
         t_main_comp_ms: preTMainCompMs,
         t_main_sfu_ms: preTMainSfuMs,

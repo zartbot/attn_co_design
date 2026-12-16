@@ -1712,6 +1712,7 @@ select {
 }
 
 .constraints-grid.view-compact .constraint-equation,
+.constraints-grid.view-compact .sfu-breakdown-box,
 .constraints-grid.view-compact .constraint-diagnosis,
 .constraints-grid.view-compact .mitigation-list,
 .constraints-grid.view-compact .constraint-footer-row {
@@ -2128,6 +2129,208 @@ select {
   font-size: 0.88rem;
   padding-top: 7px;
   margin-top: 5px;
+}
+
+/* C4 Multi-Phase x Multi-Precision SFU Breakdown Matrix */
+.sfu-breakdown-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.sfu-bd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sfu-bd-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+}
+
+.sfu-trap-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  color: var(--color-warn);
+  background: var(--bg-warn);
+  border: 1px solid var(--border-warn);
+}
+
+.sfu-prec-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 6px;
+}
+
+.sfu-prec-pill {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sfu-prec-pill.status-pass {
+  border-color: var(--border-pass);
+  background: var(--bg-pass);
+}
+
+.sfu-prec-pill.status-warn {
+  border-color: var(--border-warn);
+  background: var(--bg-warn);
+}
+
+.sfu-prec-pill.status-fail {
+  border-color: var(--border-fail);
+  background: var(--bg-fail);
+}
+
+.sfu-prec-pill.is-active {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+.sfu-prec-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.sfu-prec-name {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.sfu-prec-eta {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.sfu-prec-eta.status-pass { color: var(--color-pass); }
+.sfu-prec-eta.status-warn { color: var(--color-warn); }
+.sfu-prec-eta.status-fail { color: var(--color-fail); }
+
+.sfu-prec-sub {
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  color: var(--text-muted);
+}
+
+.sfu-phase-wrap {
+  overflow-x: auto;
+}
+
+.sfu-phase-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.74rem;
+}
+
+.sfu-phase-table th,
+.sfu-phase-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.sfu-phase-table th {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg-inset);
+}
+
+.sfu-phase-table tr:last-child td {
+  border-bottom: none;
+}
+
+.sfu-phase-table tr.sfu-row-worst {
+  background: var(--accent-soft);
+}
+
+.sfu-phase-table tr.sfu-row-inactive {
+  opacity: 0.72;
+}
+
+.sfu-gov-tag {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 0.63rem;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--bg-info);
+  border: 1px solid var(--border-info);
+}
+
+.sfu-eta-chip {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 700;
+}
+
+.sfu-eta-chip.status-pass { color: var(--color-pass); background: var(--bg-pass); }
+.sfu-eta-chip.status-warn { color: var(--color-warn); background: var(--bg-warn); }
+.sfu-eta-chip.status-fail { color: var(--color-fail); background: var(--bg-fail); }
+.sfu-eta-chip.status-neutral { color: var(--text-muted); background: var(--bg-neutral); }
+
+.sfu-bn-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.sfu-bn-tag.tag-sfu-hit {
+  color: var(--color-fail);
+  background: var(--bg-fail);
+  border: 1px solid var(--border-fail);
+}
+
+.sfu-bn-tag.tag-masked {
+  color: var(--text-secondary);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.sfu-bn-tag.tag-muted {
+  color: var(--text-muted);
+  background: transparent;
+}
+
+.sfu-idx-note {
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  padding-top: 3px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.sfu-idx-label {
+  font-weight: 700;
+  color: var(--text-primary);
 }
 
 /* Band 4: Microarchitecture Bottleneck Diagnosis & Hardware Boundary Chips */
